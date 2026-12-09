@@ -9,7 +9,8 @@
 
 use libfuzzer_sys::fuzz_target;
 use wikimisc::sparql_rewrite::{
-    rewrite_label_service, rewrite_named_subqueries, LabelServiceRewrite, NamedSubqueryRewrite,
+    rewrite_for_qlever, rewrite_label_service, rewrite_named_subqueries, LabelServiceRewrite,
+    NamedSubqueryRewrite, QleverRewrite,
 };
 
 /// The documented cap on how much inlining may grow a query: `MAX_GROWTH`
@@ -53,5 +54,10 @@ fuzz_target!(|data: &[u8]| {
             );
         }
         LabelServiceRewrite::Unchanged | LabelServiceRewrite::Unsupported(_) => {}
+    }
+
+    if let QleverRewrite::Rewritten(output) = rewrite_for_qlever(query, |_| true) {
+        let cap = query.len().saturating_mul(MAX_GROWTH).max(MIN_LENGTH_LIMIT) * 2;
+        assert!(output.len() <= cap, "QLever rewrite is {} bytes", output.len());
     }
 });

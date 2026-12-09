@@ -62,6 +62,11 @@ impl<'a> Prefixes<'a> {
             _ => None,
         }
     }
+
+    /// Whether `token` names `iri`.
+    pub fn is(&self, token: &Token, iri: &str) -> bool {
+        self.resolve(token).as_deref() == Some(iri)
+    }
 }
 
 /// The text of a string literal token, without its quotes.
@@ -101,6 +106,27 @@ pub(super) fn next_groups(tokens: &[Token], brackets: &Brackets) -> Vec<Option<u
     next
 }
 
+/// The tokens of the `GROUP BY` clause starting at `tokens[start]`, if
+/// there is one there.
+pub(super) fn group_by_clause(tokens: &[Token], start: usize) -> Option<(usize, usize)> {
+    let group = tokens.get(start)?;
+    let by = tokens.get(start + 1)?;
+    if !(group.is_keyword("GROUP") && by.is_keyword("BY")) {
+        return None;
+    }
+    let end = tokens
+        .get(start + 2..)?
+        .iter()
+        .position(|t| {
+            t.is_punct('}')
+                || ["HAVING", "ORDER", "LIMIT", "OFFSET", "VALUES"]
+                    .iter()
+                    .any(|k| t.is_keyword(k))
+        })
+        .map_or(tokens.len(), |p| start + 2 + p);
+    Some((start, end))
+}
+
 /// Hands out variable names the query does not use yet.
 pub(super) struct FreshNames {
     taken: HashSet<String>,
@@ -119,6 +145,11 @@ impl FreshNames {
         }
     }
 
+    /// Names other than those of the variables in `tokens`.
+    pub fn of(tokens: &[Token]) -> Self {
+        Self::new(tokens.iter().filter_map(Token::var_name))
+    }
+
     /// `name`, or `name_2`, `name_3`, … — the first that is not taken yet.
     pub fn fresh(&mut self, name: &str) -> String {
         let n = self.next_suffix.entry(name.to_string()).or_insert(1);
@@ -132,6 +163,19 @@ impl FreshNames {
                 return candidate;
             }
         }
+    }
+}
+
+/// Panics unless `query` is valid SPARQL 1.1, with the prefixes WDQS
+/// predeclares.
+#[cfg(test)]
+pub(super) fn assert_valid(query: &str) {
+    let mut parser = spargebra::SparqlParser::new();
+    for (name, iri) in WIKIDATA_PREFIXES {
+        parser = parser.with_prefix(*name, *iri).unwrap();
+    }
+    if let Err(e) = parser.parse_query(query) {
+        panic!("rewritten query is not valid SPARQL 1.1: {e}\n{query}");
     }
 }
 

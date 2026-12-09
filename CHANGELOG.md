@@ -62,6 +62,14 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   rules) as public serde types, shared by the `telemetry` client and the
   dashboard's ingest endpoint. `telemetry::Level` is now a re-export of
   `telemetry_wire::Level`.
+- `sparql_rewrite::rewrite_for_qlever`: runs every rewrite a WDQS v1 query
+  needs for QLever in the right order, adding codepoint escapes
+  (`\u007C`), date-only and `+`-signed `xsd:dateTime` literals, day-time
+  `xsd:duration` literals, `wikibase:isSomeValue`, `SERVICE wikibase:around`
+  and aggregates named after their own variable (`(SAMPLE(?x) AS ?x)`).
+- `sparql_rewrite::rewrite_label_service` also rewrites a service whose
+  output a subquery groups by without projecting it, as EveryPolitician's
+  lists do; it used to give `Unsupported(PreboundOutput)`.
 
 ### Changed
 - **Breaking:** `wiki_api`, `replicas`, `oauth1` and `http::ssrf` return typed

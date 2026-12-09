@@ -44,18 +44,42 @@
 //! [`rewrite_named_subqueries`] inlines Blazegraph's `WITH { … } AS %name` /
 //! `INCLUDE %name` as SPARQL 1.1 subqueries. The label service rewrite does
 //! not look into named subqueries, so run this one first.
+//!
+//! # Everything QLever needs
+//!
+//! [`rewrite_for_qlever`] runs both of the above, in the right order, along
+//! with rewrites of smaller differences between Blazegraph and QLever:
+//!
+//! - codepoint escapes (`\u007C`), which QLever rejects outside strings;
+//! - date-only or `+`-signed `xsd:dateTime` literals and day-time
+//!   `xsd:duration` literals, which QLever silently never matches;
+//! - `wikibase:isSomeValue(?x)`;
+//! - `SERVICE wikibase:around`, as a `geof:distance` filter;
+//! - aggregates named after the variable they aggregate,
+//!   `(SAMPLE(?x) AS ?x)`, which QLever rejects.
+//!
+//! Each of those leaves alone what it cannot rewrite with certainty.
 
+mod aggregate_aliases;
+mod around;
+mod escapes;
+mod functions;
+mod literals;
 mod named_subqueries;
+mod qlever;
 mod support;
 
 pub use named_subqueries::{
     rewrite_named_subqueries, NamedSubqueryRewrite, UnsupportedNamedSubquery,
 };
+pub use qlever::{rewrite_for_qlever, QleverRewrite, UnsupportedQleverRewrite};
 
 use crate::sparql_lexer::{tokenize, Brackets, Token, TokenKind};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
-use support::{apply_edits, next_groups, string_value, Edit, FreshNames, Prefixes};
+use support::{
+    apply_edits, group_by_clause, next_groups, string_value, Edit, FreshNames, Prefixes,
+};
 
 const LABEL_SERVICE: &str = "http://wikiba.se/ontology#label";
 const SERVICE_PARAM: &str = "http://www.bigdata.com/rdf#serviceParam";
@@ -367,7 +391,7 @@ impl<'a> LabelServiceRewriter<'a> {
     fn select_scope(&self, select: usize, open: usize) -> Option<SelectScope<'a>> {
         let close = self.brackets.partner(open)?;
         let projection = (select + 1, open);
-        let group_by = self.group_by_clause(close + 1);
+        let group_by = group_by_clause(&self.tokens, close + 1);
         Some(SelectScope {
             projection,
             group_by,
@@ -382,24 +406,6 @@ impl<'a> LabelServiceRewriter<'a> {
                 .collect(),
             automatic: self.automatic_outputs(projection),
         })
-    }
-
-    fn group_by_clause(&self, start: usize) -> Option<(usize, usize)> {
-        let group = self.tokens.get(start)?;
-        let by = self.tokens.get(start + 1)?;
-        if !(group.is_keyword("GROUP") && by.is_keyword("BY")) {
-            return None;
-        }
-        let end = self.tokens[start + 2..]
-            .iter()
-            .position(|t| {
-                t.is_punct('}')
-                    || ["HAVING", "ORDER", "LIMIT", "OFFSET", "VALUES"]
-                        .iter()
-                        .any(|k| t.is_keyword(k))
-            })
-            .map_or(self.tokens.len(), |p| start + 2 + p);
-        Some((start, end))
     }
 
     fn uses_named_subqueries(&self) -> bool {
@@ -837,8 +843,8 @@ fn with_mul(languages: &[String]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::support::assert_valid;
     use super::*;
-    use crate::sparql_endpoint::WIKIDATA_PREFIXES;
 
     /// Rewrites with `needed` as the caller's variables, asserting that the
     /// result is valid SPARQL 1.1 (with the prefixes WDQS predeclares).
@@ -856,18 +862,6 @@ mod tests {
             other => panic!("expected a rewrite, got {other:?}"),
         }
     }
-
-    fn assert_valid(query: &str) {
-        let mut parser = spargebra::SparqlParser::new();
-        for (name, iri) in WIDATA_PREFIXES_FOR_TESTS {
-            parser = parser.with_prefix(*name, *iri).unwrap();
-        }
-        if let Err(e) = parser.parse_query(query) {
-            panic!("rewritten query is not valid SPARQL 1.1: {e}\n{query}");
-        }
-    }
-
-    const WIDATA_PREFIXES_FOR_TESTS: &[(&str, &str)] = WIKIDATA_PREFIXES;
 
     #[test]
     fn test_query_without_label_service_is_unchanged() {
