@@ -46,15 +46,16 @@
 //! not look into named subqueries, so run this one first.
 
 mod named_subqueries;
+mod support;
 
 pub use named_subqueries::{
     rewrite_named_subqueries, NamedSubqueryRewrite, UnsupportedNamedSubquery,
 };
 
-use crate::sparql_endpoint::WIKIDATA_PREFIXES;
 use crate::sparql_lexer::{tokenize, Brackets, Token, TokenKind};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
+use support::{apply_edits, next_groups, string_value, Edit, FreshNames, Prefixes};
 
 const LABEL_SERVICE: &str = "http://wikiba.se/ontology#label";
 const SERVICE_PARAM: &str = "http://www.bigdata.com/rdf#serviceParam";
@@ -140,9 +141,6 @@ pub fn rewrite_label_service(
 
 type Result<T> = std::result::Result<T, UnsupportedLabelService>;
 
-/// A text edit: replace the byte range `start..end` of the query.
-type Edit = (usize, usize, String);
-
 /// A `SELECT`, with what its clauses say about the variables.
 #[derive(Debug)]
 struct SelectScope<'a> {
@@ -207,7 +205,7 @@ impl Service<'_> {
 struct LabelServiceRewriter<'a> {
     sparql: &'a str,
     tokens: Vec<Token<'a>>,
-    prefixes: HashMap<&'a str, &'a str>,
+    prefixes: Prefixes<'a>,
     /// The tokens where each variable occurs, by name.
     occurrences: HashMap<&'a str, Vec<usize>>,
     /// The `(` or `{` opening the constraint of each `FILTER`.
@@ -229,7 +227,7 @@ impl<'a> LabelServiceRewriter<'a> {
         }
         Self {
             sparql,
-            prefixes: declared_prefixes(&tokens),
+            prefixes: Prefixes::of(&tokens),
             occurrences,
             filters: filter_constraints(&tokens),
             tokens,
@@ -305,19 +303,8 @@ impl<'a> LabelServiceRewriter<'a> {
         Ok(Some(self.apply(edits)))
     }
 
-    /// The query with `edits` made. Edits never overlap; an insertion at the
-    /// offset where a removal starts goes before it, so it survives.
-    fn apply(&self, mut edits: Vec<Edit>) -> String {
-        edits.sort_by_key(|&(start, end, _)| (start, end));
-        let mut query = String::with_capacity(self.sparql.len());
-        let mut kept_from = 0;
-        for (start, end, text) in edits {
-            query.push_str(self.sparql.get(kept_from..start).unwrap_or_default());
-            query.push_str(&text);
-            kept_from = end;
-        }
-        query.push_str(self.sparql.get(kept_from..).unwrap_or_default());
-        query
+    fn apply(&self, edits: Vec<Edit>) -> String {
+        apply_edits(self.sparql, edits)
     }
 
     /// The service's outputs that are needed, by the query itself or by the
@@ -346,7 +333,7 @@ impl<'a> LabelServiceRewriter<'a> {
     // ── analysis ────────────────────────────────────────────────────────────
 
     fn select_scopes(&self) -> HashMap<usize, SelectScope<'a>> {
-        let next_groups = self.next_groups();
+        let next_groups = next_groups(&self.tokens, &self.brackets);
         // By the `{` of their `WHERE` group. Should several `SELECT`s claim
         // the same `{` (which is not valid SPARQL), the last one has it.
         let mut selects: HashMap<usize, usize> = HashMap::new();
@@ -361,30 +348,6 @@ impl<'a> LabelServiceRewriter<'a> {
             .into_iter()
             .filter_map(|(open, select)| Some((open, self.select_scope(select, open)?)))
             .collect()
-    }
-
-    /// For each token, the first `{` from it on that is not inside
-    /// parentheses opened from it on. For the token after a `SELECT`, that
-    /// is the `{` of its `WHERE` group: a projection may contain
-    /// `(EXISTS { … } AS ?x)`. Worked out back to front in one pass, so that
-    /// it takes linear time however many `SELECT`s there are.
-    fn next_groups(&self) -> Vec<Option<usize>> {
-        let mut next: Vec<Option<usize>> = vec![None; self.tokens.len() + 1];
-        for (j, token) in self.tokens.iter().enumerate().rev() {
-            let found = if token.is_punct('{') {
-                Some(j)
-            } else if token.is_punct('(') {
-                self.brackets
-                    .partner(j)
-                    .and_then(|close| next.get(close + 1).copied().flatten())
-            } else {
-                next.get(j + 1).copied().flatten()
-            };
-            if let Some(slot) = next.get_mut(j) {
-                *slot = found;
-            }
-        }
-        next
     }
 
     /// The scope of the `SELECT` at `tokens[select]`, whose `WHERE` group
@@ -625,20 +588,7 @@ impl<'a> LabelServiceRewriter<'a> {
     /// The full IRI a token names, if it is an IRI or a prefixed name with a
     /// known prefix.
     fn resolve(&self, token: &Token) -> Option<String> {
-        match token.kind {
-            TokenKind::Iri => token.text.get(1..token.text.len() - 1).map(str::to_string),
-            TokenKind::Word => {
-                let (prefix, local) = token.text.split_once(':')?;
-                let namespace = self.prefixes.get(prefix).copied().or_else(|| {
-                    WIKIDATA_PREFIXES
-                        .iter()
-                        .find(|(name, _)| *name == prefix)
-                        .map(|(_, iri)| *iri)
-                })?;
-                Some(format!("{namespace}{local}"))
-            }
-            _ => None,
-        }
+        self.prefixes.resolve(token)
     }
 
     /// How to write `iri` in this query: as a prefixed name if `name`'s
@@ -821,32 +771,6 @@ fn filter_constraints(tokens: &[Token]) -> HashSet<usize> {
     constraints
 }
 
-/// The prefixes the query declares, by name (without `:`).
-fn declared_prefixes<'a>(tokens: &[Token<'a>]) -> HashMap<&'a str, &'a str> {
-    tokens
-        .windows(3)
-        .filter(|w| w[0].is_keyword("PREFIX") && w[2].kind == TokenKind::Iri)
-        .filter_map(|w| {
-            let name = w[1].text.strip_suffix(':')?;
-            let iri = w[2].text.get(1..w[2].text.len() - 1)?;
-            Some((name, iri))
-        })
-        .collect()
-}
-
-/// The text of a string literal token, without its quotes.
-fn string_value(literal: &str) -> &str {
-    for quotes in ["\"\"\"", "'''", "\"", "'"] {
-        if let Some(inner) = literal
-            .strip_prefix(quotes)
-            .and_then(|s| s.strip_suffix(quotes))
-        {
-            return inner;
-        }
-    }
-    literal
-}
-
 /// The service's languages in priority order, without empties, duplicates
 /// and `[AUTO_LANGUAGE]`. (Each is a plain language code, checked when the
 /// service was parsed, so no other text reaches the generated SPARQL.)
@@ -870,43 +794,10 @@ fn with_mul(languages: &[String]) -> Vec<String> {
     out
 }
 
-/// Hands out variable names the query does not use yet.
-struct FreshNames {
-    taken: HashSet<String>,
-    /// For each name asked for, the number of the suffix to try next, so
-    /// that asking for the same name again and again takes no longer each
-    /// time.
-    next_suffix: HashMap<String, usize>,
-}
-
-impl FreshNames {
-    /// Names other than those of the query's `variables`.
-    fn new<'v>(variables: impl IntoIterator<Item = &'v str>) -> Self {
-        Self {
-            taken: variables.into_iter().map(str::to_string).collect(),
-            next_suffix: HashMap::new(),
-        }
-    }
-
-    /// `name`, or `name_2`, `name_3`, … — the first that is not taken yet.
-    fn fresh(&mut self, name: &str) -> String {
-        let n = self.next_suffix.entry(name.to_string()).or_insert(1);
-        loop {
-            let candidate = match *n {
-                1 => name.to_string(),
-                n => format!("{name}_{n}"),
-            };
-            *n += 1;
-            if self.taken.insert(candidate.clone()) {
-                return candidate;
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sparql_endpoint::WIKIDATA_PREFIXES;
 
     /// Rewrites with `needed` as the caller's variables, asserting that the
     /// result is valid SPARQL 1.1 (with the prefixes WDQS predeclares).
@@ -1327,15 +1218,5 @@ mod tests {
             "{query}"
         );
         assert!(query.contains(&format!("?item__label_value_{SERVICES} .")));
-    }
-
-    #[test]
-    fn test_fresh_names_skip_taken_ones() {
-        let mut names = FreshNames::new(["a", "a_3", "b_2"]);
-        let fresh: Vec<String> = ["a", "a", "a", "b", "b", "a"]
-            .iter()
-            .map(|name| names.fresh(name))
-            .collect();
-        assert_eq!(fresh, ["a_2", "a_4", "a_5", "b", "b_3", "a_6"]);
     }
 }
