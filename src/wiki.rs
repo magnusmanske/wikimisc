@@ -16,20 +16,42 @@ const LANGUAGE_PROJECTS: &[&str] = &[
     "wikivoyage",
 ];
 
-/// "Languages" that name a single wiki, whatever the project: name, host, database.
-const SPECIAL_WIKIS: &[(&str, &str, &str)] = &[
-    ("commons", "commons.wikimedia.org", "commonswiki"),
-    ("meta", "meta.wikimedia.org", "metawiki"),
-    ("species", "species.wikimedia.org", "specieswiki"),
-    ("incubator", "incubator.wikimedia.org", "incubatorwiki"),
-    ("wikidata", "www.wikidata.org", "wikidatawiki"),
-    ("mediawiki", "www.mediawiki.org", "mediawikiwiki"),
+/// "Languages" that name a single wiki, whatever the project: name, host,
+/// database and project.
+const SPECIAL_WIKIS: &[(&str, &str, &str, &str)] = &[
+    (
+        "commons",
+        "commons.wikimedia.org",
+        "commonswiki",
+        "wikimedia",
+    ),
+    ("meta", "meta.wikimedia.org", "metawiki", "wikimedia"),
+    (
+        "species",
+        "species.wikimedia.org",
+        "specieswiki",
+        "wikimedia",
+    ),
+    (
+        "incubator",
+        "incubator.wikimedia.org",
+        "incubatorwiki",
+        "wikimedia",
+    ),
+    ("wikidata", "www.wikidata.org", "wikidatawiki", "wikidata"),
+    (
+        "mediawiki",
+        "www.mediawiki.org",
+        "mediawikiwiki",
+        "mediawiki",
+    ),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wiki {
     host: String,
     dbname: String,
+    project: String,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -57,13 +79,27 @@ impl Wiki {
                 } else {
                     &project
                 };
+                let dbname = format!("{}{family}", language.replace('-', "_"));
                 Ok(Self {
                     host: format!("{language}.{project}.org"),
-                    dbname: format!("{}{family}", language.replace('-', "_")),
+                    dbname,
+                    project,
                 })
             }
             None => Err(UnknownWiki { language, project }),
         }
+    }
+
+    /// Like [`Self::new`], but also accepts the old tools' parameter
+    /// conventions: an empty project or `wiki` means Wikipedia.
+    pub fn from_params(language: &str, project: &str) -> Result<Self, UnknownWiki> {
+        let project = project.trim();
+        let project = if project.is_empty() || project.eq_ignore_ascii_case("wiki") {
+            "wikipedia"
+        } else {
+            project
+        };
+        Self::new(language, project)
     }
 
     /// From the old tools' `en.wikipedia` form.
@@ -92,7 +128,7 @@ impl Wiki {
     }
 
     fn special(name: &str) -> Self {
-        let (_, host, dbname) = SPECIAL_WIKIS
+        let (_, host, dbname, project) = SPECIAL_WIKIS
             .iter()
             .find(|(n, ..)| *n == name)
             .copied()
@@ -100,6 +136,7 @@ impl Wiki {
         Self {
             host: host.to_string(),
             dbname: dbname.to_string(),
+            project: project.to_string(),
         }
     }
 
@@ -118,6 +155,11 @@ impl Wiki {
     /// The database name on the replicas, e.g. `enwiki`, `dewikisource`.
     pub fn dbname(&self) -> &str {
         &self.dbname
+    }
+
+    /// The project family, e.g. `wikipedia`, `wikisource`, `wikimedia`.
+    pub fn project(&self) -> &str {
+        &self.project
     }
 
     pub fn api_url(&self) -> String {
@@ -257,6 +299,24 @@ mod tests {
         assert_eq!(host("frwikisource_p").as_deref(), Ok("fr.wikisource.org"));
         assert_eq!(host("wikidatawiki").as_deref(), Ok("www.wikidata.org"));
         assert!(Wiki::from_dbname("nonsense").is_err());
+    }
+
+    #[test]
+    fn parameters_and_projects() {
+        let wiki = |l: &str, p: &str| Wiki::from_params(l, p).unwrap();
+        assert_eq!(wiki("de", "").host(), "de.wikipedia.org");
+        assert_eq!(wiki("de", "wiki").host(), "de.wikipedia.org");
+        assert_eq!(wiki("en", " WIKI ").project(), "wikipedia");
+        assert_eq!(wiki("de", "wikisource").project(), "wikisource");
+        assert_eq!(wiki("commons", "").project(), "wikimedia");
+        assert_eq!(wiki("commons", "wikipedia").host(), "commons.wikimedia.org");
+        assert_eq!(Wiki::new("en", "wikipedia").unwrap().project(), "wikipedia");
+        assert_eq!(Wiki::new("en", "wikidata").unwrap().project(), "wikidata");
+        assert_eq!(
+            Wiki::from_dbname("dewikisource").unwrap().project(),
+            "wikisource"
+        );
+        assert!(Wiki::from_params("en", "wikimedia").is_err());
     }
 
     #[test]
