@@ -154,6 +154,8 @@ struct SelectScope<'a> {
     projected: HashSet<&'a str>,
     /// Variables grouped by as such, not inside an expression.
     grouped: HashSet<&'a str>,
+    /// Variables anywhere in the projection, in an expression or not.
+    mentioned: HashSet<&'a str>,
     /// The outputs of a label service in automatic mode.
     automatic: Vec<Output<'a>>,
 }
@@ -214,6 +216,9 @@ struct LabelServiceRewriter<'a> {
     brackets: Brackets,
     /// Set by `rewrite`; by the `{` of their `WHERE` group.
     selects: HashMap<usize, SelectScope<'a>>,
+    /// Set by `rewrite`: for each token in a `GROUP BY` clause, the `{` of
+    /// the `WHERE` group of the `SELECT` it belongs to.
+    group_by_owners: HashMap<usize, usize>,
 }
 
 impl<'a> LabelServiceRewriter<'a> {
@@ -233,6 +238,7 @@ impl<'a> LabelServiceRewriter<'a> {
             tokens,
             brackets: Brackets::default(),
             selects: HashMap::new(),
+            group_by_owners: HashMap::new(),
         }
     }
 
@@ -260,6 +266,12 @@ impl<'a> LabelServiceRewriter<'a> {
         }
         self.brackets = Brackets::new(&self.tokens).ok_or(UnsupportedLabelService::Syntax)?;
         self.selects = self.select_scopes();
+        self.group_by_owners = self
+            .selects
+            .iter()
+            .filter_map(|(&open, select)| Some((open, select.group_by?)))
+            .flat_map(|(open, (start, end))| (start..end).map(move |i| (i, open)))
+            .collect();
         let services = self.services()?;
         let mut names = FreshNames::new(self.occurrences.keys().copied());
         let mut edits: Vec<Edit> = self
@@ -365,6 +377,9 @@ impl<'a> LabelServiceRewriter<'a> {
                 .is_some_and(|t| t.is_keyword("DISTINCT") || t.is_keyword("REDUCED")),
             projected: self.bare_vars(projection).collect(),
             grouped: group_by.map_or_else(HashSet::new, |c| self.bare_vars(c).collect()),
+            mentioned: (projection.0..projection.1)
+                .filter_map(|i| self.tokens.get(i)?.var_name())
+                .collect(),
             automatic: self.automatic_outputs(projection),
         })
     }
@@ -565,7 +580,29 @@ impl<'a> LabelServiceRewriter<'a> {
                 && (!select.distinct || with_entity(&select.projected));
             let grouped = select.group_by.is_some_and(|(s, e)| s <= i && i < e)
                 && with_entity(&select.grouped);
-            !(service.contains(i) || projected || grouped)
+            !(service.contains(i)
+                || projected
+                || grouped
+                || self.is_hidden(i, output.output, service))
+        })
+    }
+
+    /// Whether `?var` at `tokens[index]` belongs to a subquery that does not
+    /// contain the service and does not project `?var` — not even in an
+    /// expression — so that it is the subquery's own variable, which the
+    /// service's output can neither bind nor see. EveryPolitician's lists,
+    /// for one, group a subquery by `?itemLabel` and label the outer query.
+    fn is_hidden(&self, index: usize, var: &str, service: &Service) -> bool {
+        let owners = self.group_by_owners.get(&index).copied().into_iter().chain(
+            self.brackets
+                .ancestors(index)
+                .filter(|open| self.selects.contains_key(open)),
+        );
+        owners.into_iter().any(|open| {
+            self.selects
+                .get(&open)
+                .is_some_and(|select| !select.mentioned.contains(var))
+                && !self.brackets.ancestors(service.span.0).any(|b| b == open)
         })
     }
 
@@ -580,9 +617,13 @@ impl<'a> LabelServiceRewriter<'a> {
                 .take_while(|&b| b > open)
                 .any(|b| self.filters.contains(&b))
         };
-        self.occurrences(output)
-            .iter()
-            .any(|&i| open < i && i < close && !service.contains(i) && !in_filter(i))
+        self.occurrences(output).iter().any(|&i| {
+            open < i
+                && i < close
+                && !service.contains(i)
+                && !in_filter(i)
+                && !self.is_hidden(i, output, service)
+        })
     }
 
     /// The full IRI a token names, if it is an IRI or a prefixed name with a
@@ -1218,5 +1259,26 @@ mod tests {
             "{query}"
         );
         assert!(query.contains(&format!("?item__label_value_{SERVICES} .")));
+    }
+
+    #[test]
+    fn test_label_grouped_by_in_a_subquery_is_not_bound_there() {
+        // EveryPolitician's lists group a subquery by ?itemLabel, which that
+        // subquery neither binds nor projects.
+        let sparql = "SELECT ?item ?itemLabel ?holders WHERE {\n  {\n    SELECT ?item (COUNT(DISTINCT ?s) AS ?holders) WHERE {\n      ?item wdt:P279* wd:Q83307 .\n      OPTIONAL { ?person p:P39 ?s . ?s ps:P39 ?item . }\n    }\n    GROUP BY ?item ?itemLabel\n  }\n  SERVICE wikibase:label { bd:serviceParam wikibase:language \"en\". }\n}";
+        let unused = rewritten(sparql, &[]);
+        assert!(!unused.contains("SERVICE"), "{unused}");
+        assert!(!unused.contains("rdfs:label"), "{unused}");
+        let used = rewritten(sparql, &["itemLabel"]);
+        assert!(used.contains("AS ?itemLabel)"), "{used}");
+    }
+
+    #[test]
+    fn test_label_projected_by_a_subquery_is_still_bound_there() {
+        let sparql = "SELECT ?item ?itemLabel WHERE { { SELECT ?item ?itemLabel WHERE { ?item rdfs:label ?itemLabel } GROUP BY ?item ?itemLabel } SERVICE wikibase:label { bd:serviceParam wikibase:language \"en\". } }";
+        assert_eq!(
+            rewrite(sparql, &["itemLabel"]),
+            LabelServiceRewrite::Unsupported(UnsupportedLabelService::PreboundOutput)
+        );
     }
 }
