@@ -93,11 +93,19 @@ impl<'a> AroundRewriter<'_, 'a> {
             Some(var) => format!(" BIND({distance} AS {var}) FILTER({var} <= {radius}) "),
             None => format!(" FILTER({distance} <= {radius}) "),
         };
+        // The triple needs a `.` before whatever follows, unless that is a
+        // `.` already or the end of the group.
+        let next = self.tokens.get(close + 1);
+        let terminator = if next.is_some_and(|t| t.is_punct('.') || t.is_punct('}')) {
+            ""
+        } else {
+            " ."
+        };
         Some(vec![
             (
                 service.start,
                 self.tokens.get(close)?.end(),
-                format!("{} .", around.triple),
+                format!("{}{terminator}", around.triple),
             ),
             (group_close.start, group_close.start, filter),
         ])
@@ -197,13 +205,24 @@ mod tests {
         let query = "SELECT * { SERVICE wikibase:around { ?p wdt:P625 ?l . bd:serviceParam wikibase:center \"Point(1 2)\"^^geo:wktLiteral ; wikibase:radius 1.5 ; wikibase:distance ?d . } }";
         let rewritten = rewrite_around_service(query).unwrap();
         assert!(
-            rewritten.starts_with("SELECT * { ?p wdt:P625 ?l . "),
+            rewritten.starts_with("SELECT * { ?p wdt:P625 ?l  BIND("),
             "{rewritten}"
         );
         assert!(
             rewritten.ends_with(
                 " BIND(<http://www.opengis.net/def/function/geosparql/distance>(\"Point(1 2)\"^^geo:wktLiteral, ?l) AS ?d) FILTER(?d <= 1.5) }"
             ),
+            "{rewritten}"
+        );
+    }
+
+    #[test]
+    fn test_a_dot_after_the_service_is_not_doubled() {
+        let query = "SELECT * { ?c wdt:P1 ?x . SERVICE wikibase:around { ?p wdt:P625 ?l . bd:serviceParam wikibase:center ?c . bd:serviceParam wikibase:radius 1 . } . ?p wdt:P31 ?t }";
+        let rewritten = rewrite_around_service(query).unwrap();
+        assert_valid(&rewritten);
+        assert!(
+            rewritten.contains("?p wdt:P625 ?l . ?p wdt:P31 ?t"),
             "{rewritten}"
         );
     }
