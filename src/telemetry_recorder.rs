@@ -2,6 +2,13 @@
 //! service records through `metrics::counter!` / `gauge!` / `histogram!`, and
 //! turns it into the metric list of a push.
 
+// `metrics::Key` has interior mutability (a cached sorted label view), so
+// `clippy::mutable_key_type` warns about it as a map key. `Key`'s `Hash` and
+// `Eq` only use the name, the precomputed hash and the immutable labels, which
+// the cache never changes. The `metrics` crate documents this and recommends
+// allowing the lint where its keys are stored.
+#![allow(clippy::mutable_key_type)]
+
 use crate::telemetry_wire::{Metric, MetricKind};
 use metrics::{
     Counter, Gauge, Histogram, Key, KeyName, Label, Metadata, Recorder, SharedString, Unit,
@@ -10,6 +17,9 @@ use metrics_util::registry::{AtomicStorage, Registry};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+
+/// Running per-histogram totals between snapshots.
+pub(crate) type HistogramTotals = HashMap<Key, (f64, f64)>;
 
 /// A `metrics::Recorder` that keeps everything in memory for the next push.
 ///
@@ -57,7 +67,7 @@ impl TelemetryRecorder {
     ///
     /// NaN and infinite values are left out: JSON has no way to send them,
     /// and a single one would turn a histogram's running sum into NaN for good.
-    pub(crate) fn snapshot(&self, histogram_totals: &mut HashMap<Key, (f64, f64)>) -> Vec<Metric> {
+    pub(crate) fn snapshot(&self, histogram_totals: &mut HistogramTotals) -> Vec<Metric> {
         let mut ret = Vec::new();
         self.registry.visit_counters(|key, counter| {
             ret.push(metric(
@@ -165,7 +175,7 @@ mod tests {
                 metrics::histogram!("latency").record(v);
             }
         });
-        let mut totals = HashMap::new();
+        let mut totals = HistogramTotals::new();
         let snap = recorder.snapshot(&mut totals);
 
         let requests = find(&snap, "requests_total").unwrap();
@@ -198,7 +208,7 @@ mod tests {
                 metrics::histogram!("latency").record(v);
             }
         });
-        let mut totals = HashMap::new();
+        let mut totals = HistogramTotals::new();
         let snap = recorder.snapshot(&mut totals);
 
         assert!(find(&snap, "broken").is_none());
@@ -216,7 +226,7 @@ mod tests {
             metrics::counter!("hits", "route" => "/a", "status" => "200").increment(1);
             metrics::counter!("hits", "route" => "/b", "status" => "200").increment(2);
         });
-        let snap = recorder.snapshot(&mut HashMap::new());
+        let snap = recorder.snapshot(&mut HistogramTotals::new());
         assert_eq!(snap.len(), 1);
         assert_eq!(snap[0].value, 3.0);
         assert_eq!(

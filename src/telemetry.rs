@@ -32,11 +32,12 @@
 //! the pushes.
 
 use crate::process_stats::ProcessStats;
+use crate::telemetry_recorder::HistogramTotals;
 use crate::telemetry_wire::{
     is_valid_component, Event, Exit, ExitKind, Instance, Labels, Metric, MetricKind, Payload,
     MAX_EVENTS, MAX_METRICS, VERSION,
 };
-use metrics::{Key, Recorder};
+use metrics::Recorder;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -395,7 +396,7 @@ type CounterKey = (String, Labels);
 struct PushState {
     /// Counter values the dashboard has acknowledged; unchanged ones are not resent.
     acked: HashMap<CounterKey, f64>,
-    histogram_totals: HashMap<Key, (f64, f64)>,
+    histogram_totals: HistogramTotals,
     events: VecDeque<QueuedEvent>,
     next_event_seq: u64,
 }
