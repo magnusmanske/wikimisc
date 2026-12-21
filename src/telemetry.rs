@@ -73,26 +73,39 @@ const FINAL_PUSH_LOCK_WAIT: Duration = Duration::from_secs(1);
 /// Events kept while pushes fail; older ones are dropped first.
 const MAX_QUEUED_EVENTS: usize = 200;
 
+/// Errors from configuring, starting or pushing telemetry.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum TelemetryError {
+    /// No token was given and `$DASHBOARD_TOKEN` is unset or blank.
     #[error("no telemetry token configured (set {TOKEN_ENV})")]
     NoToken,
+    /// The component name does not match the dashboard's pattern.
     #[error("invalid component name '{0}': use 1-32 of a-z, 0-9, '-', '_'")]
     InvalidComponent(String),
+    /// The configured dashboard URL is not a valid URL.
     #[error("invalid dashboard URL '{0}'")]
     InvalidUrl(String),
     /// The token must not travel in clear text; plain http is only allowed to localhost.
     #[error("dashboard URL '{0}' must use https (plain http only to localhost)")]
     InsecureUrl(String),
+    /// A global `metrics` recorder is already installed in this process.
     #[error("a global metrics recorder is already installed")]
     RecorderAlreadyInstalled,
+    /// Telemetry was started outside a tokio runtime, which it needs.
     #[error("telemetry must be started from within a tokio runtime")]
     NoRuntime,
+    /// An HTTP request while building the client or pushing failed.
     #[error(transparent)]
     Http(#[from] reqwest::Error),
+    /// The dashboard refused the push with a non-success status.
     #[error("push rejected with HTTP {status}: {message}")]
-    Rejected { status: u16, message: String },
+    Rejected {
+        /// HTTP status code the dashboard answered with.
+        status: u16,
+        /// Error text from the dashboard's response body.
+        message: String,
+    },
 }
 
 /// The `telemetry` block of a service's config file. Both fields are
@@ -100,7 +113,9 @@ pub enum TelemetryError {
 /// `$DASHBOARD_URL` and then [`DEFAULT_URL`].
 #[derive(Clone, Default, Deserialize)]
 pub struct TelemetryConfig {
+    /// Push endpoint override; defaults to `$DASHBOARD_URL`, then [`DEFAULT_URL`].
     pub url: Option<String>,
+    /// Dashboard token override; defaults to `$DASHBOARD_TOKEN`.
     pub token: Option<String>,
 }
 
@@ -132,6 +147,7 @@ pub enum ExitReason {
     Watchdog(String),
     /// Restarting itself because it is running out of memory.
     Memory(String),
+    /// An exit not covered by the other variants; the detail is free text.
     Other(String),
 }
 
@@ -199,11 +215,13 @@ impl TelemetryBuilder {
         self
     }
 
+    /// Sets the push URL; must be https except to loopback.
     pub fn url(mut self, url: impl Into<String>) -> Self {
         self.url = Some(url.into());
         self
     }
 
+    /// Sets the dashboard token, sent as `Authorization: Bearer <token>`.
     pub fn token(mut self, token: impl Into<String>) -> Self {
         self.token = Some(token.into());
         self
@@ -503,7 +521,7 @@ impl Telemetry {
         }
         let _ = self.inner.service_runtime.set(runtime.clone());
         if let Err(e) = self.spawn_push_thread() {
-            eprintln!("telemetry: pushing from the service's runtime: {e}");
+            log::warn!("telemetry: pushing from the service's runtime: {e}");
             let me = self.clone();
             runtime.spawn(async move { me.push_forever(&me.inner.client).await });
         }
@@ -533,7 +551,7 @@ impl Telemetry {
         }
         let push = self.push(&self.inner.client, Some(&reason));
         if let Ok(Err(e)) = tokio::time::timeout(FINAL_PUSH_TIMEOUT, push).await {
-            eprintln!("telemetry: final push failed: {e}");
+            log::warn!("telemetry: final push failed: {e}");
         }
     }
 
@@ -575,8 +593,8 @@ impl Telemetry {
     fn log_push_result(&self, result: &Result<(), TelemetryError>) {
         let was_failing = self.inner.failing.swap(result.is_err(), Ordering::Relaxed);
         match result {
-            Err(e) if !was_failing => eprintln!("telemetry: push failed: {e}"),
-            Ok(()) if was_failing => eprintln!("telemetry: pushing again"),
+            Err(e) if !was_failing => log::warn!("telemetry: push failed: {e}"),
+            Ok(()) if was_failing => log::info!("telemetry: pushing again"),
             _ => {}
         }
     }
@@ -748,7 +766,7 @@ impl Telemetry {
                 let me = self.clone();
                 runtime.spawn(async move {
                     let Ok(mut stream) = signal(kind) else {
-                        eprintln!("telemetry: cannot listen for {name}");
+                        log::warn!("telemetry: cannot listen for {name}");
                         return;
                     };
                     stream.recv().await;

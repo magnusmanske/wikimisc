@@ -10,7 +10,6 @@ use crate::{
     sparql_table_trait::SparqlTableTrait,
     sparql_value::SparqlValue,
 };
-use std::collections::HashMap;
 use thiserror::Error;
 
 /// Failure modes of the tabular SPARQL result types.
@@ -30,9 +29,19 @@ pub enum SparqlTableError {
 /// `push` returns `Result` so backends that can fail (e.g. on I/O) are
 /// supported. The in-memory `Vec` impl always returns `Ok(())`.
 pub trait RowStorage: Default {
+    /// Appends a row whose cells are aligned to the table headers.
     fn push(&mut self, row: SparqlRow) -> Result<(), SparqlTableError>;
+    /// The row at `idx`, or `None` if `idx` is out of range.
     fn get(&self, idx: usize) -> Option<SparqlRow>;
+    /// Get one cell. The default implementation goes through [`Self::get`], so
+    /// a backend need not override it; backends can avoid cloning the whole
+    /// row when they can read a single cell directly.
+    fn get_cell(&self, row: usize, col: usize) -> Option<SparqlValue> {
+        self.get(row)?.get(col).and_then(|v| v.to_owned())
+    }
+    /// The number of stored rows.
     fn len(&self) -> usize;
+    /// Whether there are no stored rows.
     fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -45,6 +54,9 @@ impl RowStorage for Vec<SparqlRow> {
     }
     fn get(&self, idx: usize) -> Option<SparqlRow> {
         self.as_slice().get(idx).cloned()
+    }
+    fn get_cell(&self, row: usize, col: usize) -> Option<SparqlValue> {
+        self.as_slice().get(row)?.get(col)?.to_owned()
     }
     fn len(&self) -> usize {
         Vec::len(self)
@@ -101,10 +113,7 @@ impl<S: RowStorage> SparqlTable<S> {
 
     /// Get the value of a cell. Returns `None` if the row or column is out of range.
     pub fn get_row_col(&self, row_id: usize, col_id: usize) -> Option<SparqlValue> {
-        self.rows
-            .get(row_id)?
-            .get(col_id)
-            .and_then(|v| v.to_owned())
+        self.rows.get_cell(row_id, col_id)
     }
 
     /// Zero-based column index of a variable name (case-insensitive).
@@ -123,18 +132,6 @@ impl<S: RowStorage> SparqlTable<S> {
     /// Get a row by index. Returns `None` if out of range.
     pub fn get(&self, row_id: usize) -> Option<SparqlRow> {
         self.rows.get(row_id)
-    }
-
-    fn push_sparql_result_row(
-        &mut self,
-        row: &HashMap<String, SparqlValue>,
-    ) -> Result<(), SparqlTableError> {
-        let headers = self
-            .headers
-            .as_ref()
-            .ok_or(SparqlTableError::HeaderNotSet)?;
-        let new_row: SparqlRow = headers.iter().map(|name| row.get(name).cloned()).collect();
-        self.push(new_row)
     }
 
     /// The main variable name, if set.
@@ -166,14 +163,35 @@ impl<S: RowStorage> SparqlTable<S> {
     /// Build a table from a deserialised SPARQL API result. Consumes `result`.
     pub fn from_api_result(result: SparqlApiResult) -> Result<Self, SparqlTableError> {
         let mut table = Self::new();
+        let (mut head, bindings) = result.into_parts();
         // Without `vars` the headers stay unset and any row is an error; an
         // empty `vars` list is a valid zero-variable result.
-        if let Some(headers) = result.head().get("vars") {
-            table.set_headers(headers.to_owned());
+        let Some(headers) = head.remove("vars") else {
+            return if bindings.is_empty() {
+                Ok(table)
+            } else {
+                Err(SparqlTableError::HeaderNotSet)
+            };
+        };
+        // A variable listed more than once fills every one of its columns, so
+        // the values cannot be moved out of the binding map. Real results never
+        // repeat a variable, so check once here and only clone in that case.
+        let duplicate_headers = headers
+            .iter()
+            .enumerate()
+            .any(|(i, name)| headers[..i].iter().any(|earlier| earlier == name));
+        for mut binding in bindings {
+            let new_row: SparqlRow = if duplicate_headers {
+                headers
+                    .iter()
+                    .map(|name| binding.get(name).cloned())
+                    .collect()
+            } else {
+                headers.iter().map(|name| binding.remove(name)).collect()
+            };
+            table.rows.push(new_row)?;
         }
-        for row in result.bindings() {
-            table.push_sparql_result_row(row)?;
-        }
+        table.set_headers(headers);
         Ok(table)
     }
 }
@@ -362,6 +380,40 @@ mod tests {
         assert_eq!(table.len(), 1);
         assert_eq!(table.get(0), Some(vec![]));
         assert_eq!(table.get_row_col(0, 0), None);
+    }
+
+    #[test]
+    fn test_from_api_result_duplicate_variable_fills_every_column() {
+        let result = make_api_result(serde_json::json!({
+            "head": {"vars": ["x", "y", "x"]},
+            "results": {"bindings": [
+                {
+                    "x": {"type": "literal", "value": "value"},
+                    "y": {"type": "literal", "value": "other"}
+                }
+            ]}
+        }));
+        let table: SparqlTableVec = SparqlTable::from_api_result(result).unwrap();
+        assert_eq!(
+            table.get(0),
+            Some(vec![
+                Some(SparqlValue::Literal("value".to_string())),
+                Some(SparqlValue::Literal("other".to_string())),
+                Some(SparqlValue::Literal("value".to_string())),
+            ])
+        );
+    }
+
+    #[test]
+    fn test_vec_row_storage_get_cell() {
+        let rows: Vec<SparqlRow> = vec![vec![Some(SparqlValue::Literal("a".to_string())), None]];
+        assert_eq!(
+            RowStorage::get_cell(&rows, 0, 0),
+            Some(SparqlValue::Literal("a".to_string()))
+        );
+        assert_eq!(RowStorage::get_cell(&rows, 0, 1), None);
+        assert_eq!(RowStorage::get_cell(&rows, 0, 2), None);
+        assert_eq!(RowStorage::get_cell(&rows, 1, 0), None);
     }
 
     #[test]

@@ -47,6 +47,11 @@ const SPECIAL_WIKIS: &[(&str, &str, &str, &str)] = &[
     ),
 ];
 
+/// A Wikimedia wiki: its host, replica database name and project family.
+///
+/// Built from the old tools' `language`/`project` parameters
+/// ([`Wiki::new`], [`Wiki::from_params`]), a `language.project` domain prefix
+/// or a replica database name; only Wikimedia hosts can come out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wiki {
     host: String,
@@ -55,9 +60,14 @@ pub struct Wiki {
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
+/// The language/project input did not name a known Wikimedia wiki.
 #[error("unknown wiki: {language}.{project}")]
 pub struct UnknownWiki {
+    /// The language code or special wiki name, trimmed and lower-cased; when a
+    /// database name could not be parsed, the database name as given.
     pub language: String,
+    /// The project family, trimmed and lower-cased; empty when a database name
+    /// could not be parsed.
     pub project: String,
 }
 
@@ -140,14 +150,17 @@ impl Wiki {
         }
     }
 
+    /// The Wikimedia Commons wiki, `commons.wikimedia.org`.
     pub fn commons() -> Self {
         Self::special("commons")
     }
 
+    /// The Wikidata wiki, `www.wikidata.org`.
     pub fn wikidata() -> Self {
         Self::special("wikidata")
     }
 
+    /// The host name, e.g. `en.wikipedia.org` (no scheme or path).
     pub fn host(&self) -> &str {
         &self.host
     }
@@ -162,14 +175,18 @@ impl Wiki {
         &self.project
     }
 
+    /// The URL of the wiki's MediaWiki API endpoint (`/w/api.php`).
     pub fn api_url(&self) -> String {
         format!("https://{}/w/api.php", self.host)
     }
 
+    /// The URL of the wiki's `/w/index.php`.
     pub fn index_url(&self) -> String {
         format!("https://{}/w/index.php", self.host)
     }
 
+    /// The URL of the page `title` in the wiki's `/wiki/` path, encoded as
+    /// [`encode_title`] does.
     pub fn page_url(&self, title: &str) -> String {
         format!("https://{}/wiki/{}", self.host, encode_title(title))
     }

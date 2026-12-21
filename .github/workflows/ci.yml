@@ -53,11 +53,13 @@ jobs:
       fail-fast: false
       matrix:
         feature:
+          - cache
           - database
           - date
           - entity-id
           - escape
           - external-id
+          - format
           - http
           - item-merger
           - jsonp
@@ -65,7 +67,9 @@ jobs:
           - lat-lon
           - logging
           - mediawiki
+          - oauth1
           - process-stats
+          - replicas
           - retry
           - seppuku
           - server
@@ -74,11 +78,15 @@ jobs:
           - sparql
           - sparql-client
           - sparql-table
+          - ssrf
           - statements
           - telemetry
           - telemetry-wire
           - title
           - toolforge
+          - web
+          - wiki
+          - wiki-api
           - wikibase
           - wikidata
 

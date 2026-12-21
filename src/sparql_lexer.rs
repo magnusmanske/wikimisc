@@ -94,6 +94,25 @@ pub(crate) fn tokenize(sparql: &str) -> Vec<Token<'_>> {
     tokens
 }
 
+/// Iterates over the `PREFIX name: <iri>` declarations in a token stream,
+/// yielding the prefix name (without `:`) and the IRI (without `<>`). The
+/// keyword is matched case-insensitively and the name is not.
+pub(crate) fn prefix_declarations<'a: 't, 't>(
+    tokens: &'t [Token<'a>],
+) -> impl Iterator<Item = (&'a str, &'a str)> + 't {
+    tokens.windows(3).filter_map(|window| {
+        let [keyword, name, iri] = window else {
+            return None;
+        };
+        if !(keyword.is_keyword("PREFIX") && iri.kind == TokenKind::Iri) {
+            return None;
+        }
+        let name = name.text.strip_suffix(':')?;
+        let iri = iri.text.strip_prefix('<')?.strip_suffix('>')?;
+        Some((name, iri))
+    })
+}
+
 /// Length of the string literal at the start of `text`, which begins with
 /// `quote`. Escapes are honoured; an unterminated literal runs to the end.
 fn string_len(text: &str, quote: char) -> usize {

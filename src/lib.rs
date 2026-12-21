@@ -15,7 +15,13 @@
 // freely — that is what an assertion failure is — hence `not(test)`.
 #![cfg_attr(
     not(test),
-    warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+    warn(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::wildcard_imports,
+        missing_docs
+    )
 )]
 
 #[cfg(any(feature = "http", feature = "wikidata"))]

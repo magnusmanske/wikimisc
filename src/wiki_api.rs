@@ -4,8 +4,10 @@
 //! hosts can be reached. Domain-specific query building stays in the tools.
 
 use crate::http::HttpError;
+use crate::retry::{RetryPolicy, Retryable};
 use crate::wiki::Wiki;
 use serde_json::Value;
+use std::time::Duration;
 use thiserror::Error;
 
 /// Failure modes of the MediaWiki Action API helpers.
@@ -16,7 +18,9 @@ pub enum WikiApiError {
     /// status.
     #[error("API request to {wiki} failed: {source}")]
     Request {
+        /// Display name of the wiki that was queried.
         wiki: String,
+        /// The failed request, including its HTTP status if there was one.
         #[source]
         source: HttpError,
     },
@@ -24,27 +28,61 @@ pub enum WikiApiError {
     /// The response body could not be read as JSON.
     #[error("API response from {wiki} is not JSON: {source}")]
     Response {
+        /// Display name of the wiki that answered.
         wiki: String,
+        /// The body-read or JSON-decoding failure.
         #[source]
         source: HttpError,
     },
 
     /// The API answered with an `error` object.
     #[error("API error from {wiki}: {message}")]
-    Api { wiki: String, message: String },
+    Api {
+        /// Display name of the wiki that returned the error.
+        wiki: String,
+        /// The API's own error message.
+        message: String,
+    },
 
     /// A page render request failed, including an error status.
     #[error("cannot render {title} on {wiki}: {source}")]
     Render {
+        /// Display name of the wiki the page belongs to.
         wiki: String,
+        /// Title of the page that could not be rendered.
         title: String,
+        /// The failed request, including any non-success HTTP status.
         #[source]
         source: HttpError,
     },
 
     /// The parse answer contained no HTML.
     #[error("no HTML from {wiki}")]
-    NoHtml { wiki: String },
+    NoHtml {
+        /// Display name of the wiki that returned the empty parse result.
+        wiki: String,
+    },
+}
+
+impl Retryable for WikiApiError {
+    /// Only HTTP 429 (too many requests) is retried, as before.
+    fn is_retryable(&self) -> bool {
+        matches!(
+            self,
+            Self::Request { source, .. }
+                if source.status() == Some(reqwest::StatusCode::TOO_MANY_REQUESTS.as_u16())
+        )
+    }
+
+    fn retry_after(&self) -> Option<Duration> {
+        match self {
+            Self::Request { source, .. } => source.retry_after(),
+            Self::Response { .. }
+            | Self::Api { .. }
+            | Self::Render { .. }
+            | Self::NoHtml { .. } => None,
+        }
+    }
 }
 
 /// A GET request to the action API; `format=json&formatversion=2` is added.
@@ -54,16 +92,17 @@ pub async fn api(
     params: &[(&str, &str)],
 ) -> Result<Value, WikiApiError> {
     let name = wiki.to_string();
-    http.get(wiki.api_url())
-        .query(params)
-        .query(&[("format", "json"), ("formatversion", "2")])
-        .send()
-        .await
-        .and_then(reqwest::Response::error_for_status)
-        .map_err(|source| WikiApiError::Request {
-            wiki: name.clone(),
-            source: source.into(),
-        })?
+    let response = crate::http::send(
+        http.get(wiki.api_url())
+            .query(params)
+            .query(&[("format", "json"), ("formatversion", "2")]),
+    )
+    .await
+    .map_err(|source| WikiApiError::Request {
+        wiki: name.clone(),
+        source,
+    })?;
+    response
         .json()
         .await
         .map_err(|source| WikiApiError::Response {
@@ -79,16 +118,17 @@ pub async fn api_post(
     params: &[(&str, &str)],
 ) -> Result<Value, WikiApiError> {
     let name = wiki.to_string();
-    http.post(wiki.api_url())
-        .query(&[("format", "json"), ("formatversion", "2")])
-        .form(params)
-        .send()
-        .await
-        .and_then(reqwest::Response::error_for_status)
-        .map_err(|source| WikiApiError::Request {
-            wiki: name.clone(),
-            source: source.into(),
-        })?
+    let response = crate::http::send(
+        http.post(wiki.api_url())
+            .query(&[("format", "json"), ("formatversion", "2")])
+            .form(params),
+    )
+    .await
+    .map_err(|source| WikiApiError::Request {
+        wiki: name.clone(),
+        source,
+    })?;
+    response
         .json()
         .await
         .map_err(|source| WikiApiError::Response {
@@ -104,26 +144,11 @@ pub async fn api_patiently(
     wiki: &Wiki,
     params: &[(&str, &str)],
 ) -> Result<Value, WikiApiError> {
-    const RETRIES: u32 = 4;
-    let mut wait = std::time::Duration::from_secs(1);
-    for _ in 0..RETRIES {
-        match api(http, wiki, params).await {
-            Err(e) if is_too_many_requests(&e) => {
-                tokio::time::sleep(wait).await;
-                wait *= 2;
-            }
-            result => return result,
-        }
-    }
-    api(http, wiki, params).await
-}
-
-fn is_too_many_requests(e: &WikiApiError) -> bool {
-    matches!(
-        e,
-        WikiApiError::Request { source, .. }
-            if source.status() == Some(reqwest::StatusCode::TOO_MANY_REQUESTS.as_u16())
-    )
+    let endpoint = wiki.to_string();
+    RetryPolicy::<WikiApiError>::new(4)
+        .with_jitter()
+        .run(&endpoint, || api(http, wiki, params))
+        .await
 }
 
 /// The current wikitext of a page, following redirects; `None` if there is no such page.
@@ -373,6 +398,7 @@ pub struct Client {
 }
 
 impl Client {
+    /// A client using `http` as-is, sending requests to `https://{host}/w/api.php`.
     pub const fn new(http: reqwest::Client) -> Self {
         Self {
             http,
@@ -380,6 +406,8 @@ impl Client {
         }
     }
 
+    /// As [`Self::new`], but every request goes to `url` instead of the
+    /// per-host endpoint; intended for tests.
     pub const fn with_base_url(http: reqwest::Client, url: String) -> Self {
         Self {
             http,
@@ -387,6 +415,8 @@ impl Client {
         }
     }
 
+    /// The Action API endpoint for `host`, or the override given to
+    /// [`Self::with_base_url`].
     pub fn api_url(&self, host: &str) -> String {
         self.base_url_override
             .clone()

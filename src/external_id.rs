@@ -6,7 +6,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::sync::LazyLock;
-use wikibase::*;
+use wikibase::{Reference, SnakDataType, Statement, Value};
 
 #[cfg(feature = "wikidata")]
 use crate::wikidata::{CirrusQuery, Wikidata};
@@ -22,6 +22,8 @@ static RE_FROM_STRING: LazyLock<Option<Regex>> =
 /// Properties whose values the external site treats case-insensitively.
 const CASE_INSENSITIVE_PROPERTIES: &[usize] = &[2002];
 
+/// A Wikidata property number paired with its normalized external-ID value;
+/// displayed as `P<property>:<id>`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Hash, Default)]
 pub struct ExternalId {
     property: usize,
@@ -223,6 +225,9 @@ fn library_client() -> Wikidata {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wikibase::{
+        DataValue, DataValueType, EntityType, EntityValue, Snak, SnakType, StatementRank,
+    };
 
     #[test]
     fn test_from_string() {

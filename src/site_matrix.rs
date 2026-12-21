@@ -3,7 +3,7 @@
 use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use thiserror::Error;
 use tokio::sync::RwLock;
 use wikibase::mediawiki::media_wiki_error::MediaWikiError;
@@ -38,6 +38,55 @@ pub struct SiteMatrix {
     /// with.
     user_agent: Option<String>,
     api_cache: Arc<RwLock<HashMap<String, Api>>>,
+    /// Lookup maps built on first use and shared by clones.
+    lookup: Arc<OnceLock<LookupMaps>>,
+}
+
+/// Site lookups precomputed from the matrix: normalised wiki name to URL, and
+/// URL to the raw database name.
+#[derive(Debug, Default)]
+struct LookupMaps {
+    url_by_wiki: HashMap<String, String>,
+    wiki_by_url: HashMap<String, String>,
+}
+
+impl LookupMaps {
+    fn from_site_matrix(site_matrix: &Value) -> Self {
+        let mut maps = Self::default();
+        let Some(matrix) = site_matrix["sitematrix"].as_object() else {
+            return maps;
+        };
+        for (id, data) in matrix {
+            let sites = match id.as_str() {
+                "count" => continue,
+                "specials" => data.as_array(),
+                _ => data["site"].as_array(),
+            };
+            let Some(sites) = sites else {
+                continue;
+            };
+            for site in sites {
+                // Skip closed or private sites
+                if site["closed"].as_str().is_some() || site["private"].as_str().is_some() {
+                    continue;
+                }
+                let (Some(dbname), Some(url)) = (site["dbname"].as_str(), site["url"].as_str())
+                else {
+                    continue;
+                };
+                // The API stores some dbnames with underscores where callers
+                // use hyphens (`zh_classicalwiki` vs `zh-classicalwiki`), so
+                // keys are normalised. First match in matrix order wins.
+                maps.url_by_wiki
+                    .entry(dbname.replace('_', "-"))
+                    .or_insert_with(|| url.to_string());
+                maps.wiki_by_url
+                    .entry(url.replace('_', "-"))
+                    .or_insert_with(|| dbname.to_string());
+            }
+        }
+        maps
+    }
 }
 
 /// A language of the site matrix.
@@ -67,6 +116,7 @@ impl SiteMatrix {
             site_matrix,
             user_agent: Some(api.user_agent().to_string()),
             api_cache: Arc::default(),
+            lookup: Arc::default(),
         })
     }
 
@@ -78,11 +128,13 @@ impl SiteMatrix {
     }
 
     /// Get the URL for a wiki from a site matrix entry
+    #[cfg(test)]
     fn get_url_for_wiki_from_site(&self, wiki: &str, site: &Value) -> Option<String> {
         self.get_value_from_site_matrix_entry(wiki, site, "dbname", "url")
     }
 
     /// Get the value for a key from a site matrix entry
+    #[cfg(test)]
     fn get_value_from_site_matrix_entry(
         &self,
         value: &str,
@@ -162,29 +214,21 @@ impl SiteMatrix {
             _ => {}
         }
 
-        self.site_matrix["sitematrix"]
-            .as_object()
-            .ok_or(SiteMatrixError::NotAnObject)?
-            .iter()
-            .find_map(|(id, data)| match id.as_str() {
-                "count" => None,
-                "specials" => data.as_array().and_then(|arr| {
-                    arr.iter()
-                        .find_map(|site| self.get_url_for_wiki_from_site(wiki, site))
-                }),
-                _other => data["site"].as_array().and_then(|sites| {
-                    sites
-                        .iter()
-                        .find_map(|site| self.get_url_for_wiki_from_site(wiki, site))
-                }),
-            })
+        if self.site_matrix["sitematrix"].as_object().is_none() {
+            return Err(SiteMatrixError::NotAnObject);
+        }
+        let keys = wiki.replace('_', "-");
+        let maps = self
+            .lookup
+            .get_or_init(|| LookupMaps::from_site_matrix(&self.site_matrix));
+        maps.url_by_wiki
+            .get(&keys)
+            .cloned()
             .ok_or_else(|| SiteMatrixError::UnknownWiki(wiki.to_string()))
     }
 
-    fn get_wiki_for_server_url_from_site(&self, url: &str, site: &Value) -> Option<String> {
-        self.get_value_from_site_matrix_entry(url, site, "url", "dbname")
-    }
-
+    /// Whether the language has a right-to-left writing direction in the site
+    /// matrix.
     pub fn is_language_rtl(&self, language: &str) -> bool {
         let Some(obj) = self.site_matrix["sitematrix"].as_object() else {
             return false;
@@ -197,22 +241,15 @@ impl SiteMatrix {
         })
     }
 
+    /// The wiki ID (e.g. `enwiki`) whose server URL matches `url`, normalizing
+    /// `_` to `-`.
     pub fn get_wiki_for_server_url(&self, url: &str) -> Option<String> {
-        self.site_matrix["sitematrix"]
-            .as_object()?
-            .iter()
-            .find_map(|(id, data)| match id.as_str() {
-                "count" => None,
-                "specials" => data
-                    .as_array()?
-                    .iter()
-                    .find_map(|site| self.get_wiki_for_server_url_from_site(url, site)),
-                _other => data["site"].as_array().and_then(|sites| {
-                    sites
-                        .iter()
-                        .find_map(|site| self.get_wiki_for_server_url_from_site(url, site))
-                }),
-            })
+        self.site_matrix["sitematrix"].as_object()?;
+        let key = url.replace('_', "-");
+        let maps = self
+            .lookup
+            .get_or_init(|| LookupMaps::from_site_matrix(&self.site_matrix));
+        maps.wiki_by_url.get(&key).cloned()
     }
 
     /// The Action API URL of a wiki: `https://en.wikipedia.org/w/api.php`.
@@ -292,6 +329,7 @@ impl SiteMatrix {
             site_matrix,
             user_agent,
             api_cache: Arc::default(),
+            lookup: Arc::default(),
         }
     }
 

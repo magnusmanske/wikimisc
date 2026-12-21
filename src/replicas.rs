@@ -22,7 +22,9 @@ pub enum ReplicasError {
     /// The `replica.my.cnf` given to the builder could not be used.
     #[error("cannot read the database credentials from {path}: {source}")]
     CredentialsFile {
+        /// The `replica.my.cnf` path that was given.
         path: String,
+        /// Why the file could not be used.
         #[source]
         source: crate::toolforge::Error,
     },
@@ -30,6 +32,7 @@ pub enum ReplicasError {
     /// No usable database credentials could be discovered.
     #[error("cannot discover the database credentials: {source}")]
     CredentialsDiscovery {
+        /// Why no credentials could be discovered.
         #[source]
         source: crate::toolforge::Error,
     },
@@ -37,7 +40,9 @@ pub enum ReplicasError {
     /// Connecting to a wiki's replica database failed.
     #[error("cannot connect to the {dbname} replica: {source}")]
     Connect {
+        /// The database name of the wiki that could not be reached.
         dbname: String,
+        /// Why connecting failed.
         #[source]
         source: crate::toolforge::Error,
     },
@@ -56,11 +61,14 @@ const MAX_STATEMENT_TIME: Duration = Duration::from_secs(600);
 const POOL_MAX: usize = 8;
 /// Values per `IN (…)` list.
 const CHUNK: usize = 5000;
+/// The tables the category queries need (`page`, `categorylinks`,
+/// `linktarget`); Commons keeps them on a separate server.
 pub const CATEGORY_TABLES: &[&str] = &["page", "categorylinks", "linktarget"];
 const NS_CATEGORY: i64 = 14;
 /// Category trees can be enormous; stop growing one at this size.
 const MAX_CATEGORIES: usize = 50_000;
 
+/// Pooled connections to the wiki replica databases.
 #[derive(Debug, Clone)]
 pub struct Replicas {
     pool: WikiPool,
@@ -152,6 +160,7 @@ impl ReplicasBuilder {
         self
     }
 
+    /// How long to wait for a new connection to a database server.
     pub fn connect_timeout(mut self, timeout: Duration) -> Self {
         self.connect_timeout = timeout;
         self
@@ -163,6 +172,8 @@ impl ReplicasBuilder {
         self
     }
 
+    /// Builds the pool, using the configured `replica.my.cnf` or discovering
+    /// the credentials; the error says which source failed.
     pub fn build(self) -> Result<Replicas, ReplicasError> {
         let mut builder = WikiPool::builder(self.cluster)
             .pool_max(self.pool_max)
@@ -408,6 +419,7 @@ pub async fn select_in<T: FromRow + Send + 'static, V: Into<Value> + Clone>(
     Ok(rows)
 }
 
+/// `n` comma-separated `?` SQL placeholders (`"?,?"` for 2, empty for 0).
 pub fn placeholders(n: usize) -> String {
     vec!["?"; n].join(",")
 }

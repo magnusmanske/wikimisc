@@ -50,10 +50,14 @@ pub type Labels = BTreeMap<String, String>;
 /// One push.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Payload {
+    /// Wire format version; always [`VERSION`].
     pub v: u8,
+    /// Which process the push comes from.
     pub instance: Instance,
+    /// Metrics in this push, at most [`MAX_METRICS`] with process readings first.
     #[serde(default)]
     pub metrics: Vec<Metric>,
+    /// Events queued since the last acknowledged push, at most [`MAX_EVENTS`].
     #[serde(default)]
     pub events: Vec<Event>,
     /// Only in the final push of a process.
@@ -71,6 +75,7 @@ pub struct Instance {
     /// On Kubernetes the pod name, which a container restarted in place keeps.
     #[serde(default)]
     pub host: String,
+    /// Client version string; `telemetry` appends a hash of the executable.
     #[serde(default)]
     pub version: String,
     /// Process start, Unix seconds.
@@ -82,37 +87,52 @@ pub struct Instance {
 /// `<name>_sum` counters and per-interval `<name>_p50` / `_p95` / `_max` gauges.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Metric {
+    /// Metric name; see [`is_valid_metric_name`].
     pub name: String,
+    /// Whether the value is a running total or a current reading.
     pub kind: MetricKind,
+    /// Label name/value pairs attached to the metric.
     #[serde(default, skip_serializing_if = "Labels::is_empty")]
     pub labels: Labels,
+    /// Value: total since process start for counters, latest reading for gauges.
     pub value: f64,
 }
 
+/// Whether a metric is a running total or a point-in-time reading.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MetricKind {
+    /// Only increases; the value is the total since process start.
     Counter,
+    /// Can go either way; the value is the current reading.
     Gauge,
 }
 
+/// One log-like occurrence reported by the client.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Event {
     /// Unix seconds, by the client's clock.
     pub ts: u64,
+    /// Severity of the event.
     pub level: Level,
+    /// What happened; must not identify a person.
     pub message: String,
 }
 
+/// Event severity level.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
+    /// Informational.
     Info,
+    /// Something to watch.
     Warn,
+    /// Something failed.
     Error,
 }
 
 impl Level {
+    /// The lowercase name sent on the wire.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Info => "info",
@@ -125,18 +145,26 @@ impl Level {
 /// How a process ended, as reported in its final push.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Exit {
+    /// Category of how the process ended.
     pub reason: ExitKind,
+    /// Free-form detail (e.g. a signal or panic location); empty if none.
     #[serde(default)]
     pub detail: String,
 }
 
+/// How a process ended, as reported in its final push.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ExitKind {
+    /// Asked to stop, e.g. by a signal.
     Shutdown,
+    /// Finished its work normally.
     Exit,
+    /// Ended because of a fatal panic.
     Panic,
+    /// Killed itself as idle or stuck.
     Watchdog,
+    /// Restarted itself to free memory.
     Memory,
     /// Also what an unknown reason from a newer client reads as.
     #[serde(other)]
@@ -144,6 +172,7 @@ pub enum ExitKind {
 }
 
 impl ExitKind {
+    /// The lowercase name sent on the wire.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Shutdown => "shutdown",

@@ -49,12 +49,20 @@ pub enum WikidataError {
 
     /// The API answered with an error object.
     #[error("Wikidata API error '{code}': {info}")]
-    Api { code: String, info: String },
+    Api {
+        /// The API's error code, e.g. `"no-such-entity"`.
+        code: String,
+        /// The API's human-readable explanation of the error.
+        info: String,
+    },
 
     /// The API answer could not be parsed as JSON. The endpoint normally
     /// reports a failure as an error object, so this is rare.
     #[error("cannot parse the Wikidata API answer as JSON: {message}")]
-    Decode { message: String },
+    Decode {
+        /// Description of the JSON parse failure.
+        message: String,
+    },
 }
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -66,6 +74,9 @@ const DEFAULT_CONCURRENCY: usize = 4;
 /// without the `apihighlimits` right).
 const ENTITIES_PER_REQUEST: usize = 50;
 
+/// Configurable client for the Wikidata Action API and its plain-HTTP helpers.
+/// Clones share the lazily built HTTP client. Defaults to the 60-second timeout,
+/// 4 concurrent batches, and `https://www.wikidata.org/w/api.php`.
 #[derive(Debug, Clone)]
 pub struct Wikidata {
     user_agent: String,
@@ -138,14 +149,17 @@ impl Wikidata {
             .gzip(true)
     }
 
+    /// The user agent currently sent with every request.
     pub fn user_agent(&self) -> &str {
         &self.user_agent
     }
 
+    /// Replaces the user agent sent with subsequent requests.
     pub fn set_user_agent(&mut self, user_agent: &str) {
         self.user_agent = user_agent.to_string();
     }
 
+    /// Sets the request timeout (default 60 seconds).
     pub fn set_timeout(&mut self, timeout: Duration) {
         self.timeout = timeout;
     }
@@ -157,6 +171,7 @@ impl Wikidata {
         self.api_url = api_url.to_string();
     }
 
+    /// The Action API endpoint currently configured.
     pub fn api_url(&self) -> &str {
         &self.api_url
     }
@@ -584,38 +599,41 @@ fn items_by_title(json: &JsonValue, site: &str, titles: &[String]) -> HashMap<St
     let Some(entities) = json["entities"].as_object() else {
         return HashMap::new();
     };
-    let linked: Vec<(&str, ItemId)> = entities
-        .values()
-        .filter_map(|entity| {
-            let title = entity["sitelinks"][site]["title"].as_str()?;
-            let item = entity["id"].as_str()?.parse().ok()?;
-            Some((title, item))
-        })
-        .collect();
+    let mut linked: HashMap<String, ItemId> = HashMap::new();
+    for entity in entities.values() {
+        let Some(title) = entity["sitelinks"][site]["title"].as_str() else {
+            continue;
+        };
+        let Some(item) = entity["id"].as_str().and_then(|id| id.parse().ok()) else {
+            continue;
+        };
+        linked.entry(normalized_page_title(title)).or_insert(item);
+    }
     titles
         .iter()
         .filter_map(|title| {
-            let (_, item) = linked
-                .iter()
-                .find(|(linked, _)| same_page_title(linked, title))?;
-            Some((title.clone(), *item))
+            let item = *linked.get(&normalized_page_title(title))?;
+            Some((title.clone(), item))
         })
         .collect()
 }
 
+/// Titles as compared on a wiki with first-letter case insensitivity:
+/// underscores are spaces, and the first letter's case does not matter.
+fn normalized_page_title(title: &str) -> String {
+    let title = title.replace('_', " ");
+    let title = title.trim();
+    let mut chars = title.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
 /// Whether two titles name the same page on a wiki with first-letter case
-/// insensitivity: underscores are spaces, and the first letter's case does
-/// not matter.
+/// insensitivity.
+#[cfg(test)]
 fn same_page_title(a: &str, b: &str) -> bool {
-    fn normalized(title: &str) -> String {
-        let title = title.replace('_', " ");
-        let title = title.trim();
-        let mut chars = title.chars();
-        chars.next().map_or_else(String::new, |first| {
-            first.to_uppercase().chain(chars).collect()
-        })
-    }
-    normalized(a) == normalized(b)
+    normalized_page_title(a) == normalized_page_title(b)
 }
 
 /// The answer to [`Wikidata::search`].

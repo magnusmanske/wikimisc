@@ -3,7 +3,7 @@
 use serde::ser::{Serialize, SerializeStruct, Serializer};
 use serde_json::json;
 use std::collections::HashMap;
-use wikibase::*;
+use wikibase::{EntityTrait, ItemEntity, LocaleString, SiteLink, Statement};
 
 /// Whether `statement_id` (`<entity ID>$<GUID>`) names a statement of the
 /// entity `entity_id`. Wikibase rejects the whole edit if it carries a
@@ -19,15 +19,22 @@ pub(crate) fn statement_belongs_to(statement_id: &str, entity_id: &str) -> bool 
 /// This contains the wbeditentiry payload to ADD data to a base item, generated from a merge
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MergeDiff {
+    /// Labels to add, one per language.
     pub labels: Vec<LocaleString>,
+    /// Aliases to add, one per language and value.
     pub aliases: Vec<LocaleString>,
+    /// Descriptions to add, one per language.
     pub descriptions: Vec<LocaleString>,
+    /// Sitelinks to add, one per site.
     pub sitelinks: Vec<SiteLink>,
+    /// Existing statements to replace, keyed by their statement ID.
     pub altered_statements: HashMap<String, Statement>,
+    /// New statements to add without an ID.
     pub added_statements: Vec<Statement>,
 }
 
 impl MergeDiff {
+    /// Creates an empty diff.
     pub fn new() -> Self {
         Self::default()
     }
@@ -266,6 +273,10 @@ mod tests {
     use std::cmp::Ordering;
 
     use crate::item_merger::ItemMerger;
+    use wikibase::{
+        DataValue, DataValueType, QuantityValue, Reference, Snak, SnakDataType, SnakType,
+        TimeValue, Value,
+    };
 
     use super::*;
 

@@ -45,6 +45,8 @@ pub enum Verdict {
     Dead(String),
 }
 
+/// Inactivity watchdog that terminates the process if [`Self::alive`] is not
+/// called within its configured number of seconds.
 #[derive(Debug, Clone)]
 pub struct Seppuku {
     max_seconds: u64,

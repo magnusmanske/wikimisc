@@ -6,6 +6,8 @@ use std::time::Duration;
 
 const FORMAT: &str = "%Y%m%d%H%M%S";
 
+/// Conversions between UTC times and the 14-digit `YYYYMMDDHHMMSS` timestamp
+/// format MediaWiki uses.
 #[derive(Debug, Clone, Default)]
 pub struct TimeStamp {}
 

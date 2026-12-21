@@ -54,7 +54,9 @@ pub enum DateError {
     /// A year/month/day component matched but is not a number.
     #[error("could not parse the numeric components of date '{input}'")]
     NotANumber {
+        /// The date string that was being parsed.
         input: String,
+        /// The underlying integer parse failure.
         #[source]
         source: ParseIntError,
     },
@@ -74,8 +76,10 @@ pub const JULIAN_URI: &str = "http://www.wikidata.org/entity/Q1985786";
 /// The calendar model of a [`Date`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Calendar {
+    /// Proleptic Gregorian calendar.
     #[default]
     Gregorian,
+    /// Proleptic Julian calendar.
     Julian,
 }
 

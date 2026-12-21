@@ -11,8 +11,12 @@ use std::collections::HashMap;
 
 use crate::sparql_value::SparqlValue;
 
+/// One result row as a map from variable name to its bound value.
 pub type SparqlResultRow = HashMap<String, SparqlValue>;
+/// A list of result rows, as returned by a SELECT query.
 pub type SparqlResultRows = Vec<SparqlResultRow>;
+/// One row as cells aligned to [`SparqlTable`](crate::sparql_table::SparqlTable)
+/// headers; `None` marks an unbound cell.
 pub type SparqlRow = Vec<Option<SparqlValue>>;
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -20,6 +24,8 @@ struct SparqlApiResults {
     bindings: SparqlResultRows,
 }
 
+/// A deserialized SPARQL JSON API response: the head, the result bindings of
+/// a SELECT, or the boolean of an ASK.
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct SparqlApiResult {
     // Optional so that hand-written fixtures and minimal responses parse too.
@@ -34,10 +40,12 @@ pub struct SparqlApiResult {
 }
 
 impl SparqlApiResult {
+    /// The response `head` fields, such as the `vars` variable-name list.
     pub fn head(&self) -> &HashMap<String, Vec<String>> {
         &self.head
     }
 
+    /// The SELECT result rows; empty for an ASK response.
     pub fn bindings(&self) -> &SparqlResultRows {
         &self.results.bindings
     }
@@ -45,6 +53,12 @@ impl SparqlApiResult {
     /// The answer to an ASK query; `None` for a SELECT result.
     pub fn boolean(&self) -> Option<bool> {
         self.boolean
+    }
+
+    /// Consumes the result, returning its `head` map and its bindings so a
+    /// caller can move values out instead of cloning them.
+    pub(crate) fn into_parts(self) -> (HashMap<String, Vec<String>>, SparqlResultRows) {
+        (self.head, self.results.bindings)
     }
 }
 

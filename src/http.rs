@@ -150,9 +150,13 @@ pub enum HttpError {
     /// server asked for, if any.
     #[error("HTTP {status} from {url}{}", body_suffix(.body))]
     Status {
+        /// The numeric HTTP status code (4xx or 5xx).
         status: u16,
+        /// The URL that was requested.
         url: String,
+        /// Wait the server asked for via `Retry-After`, if any.
         retry_after: Option<Duration>,
+        /// Up to 200 characters from the start of the response body.
         body: String,
     },
 
@@ -164,18 +168,29 @@ pub enum HttpError {
     /// The response is larger than the limit passed to
     /// [`read_body_capped`]; reading it was abandoned.
     #[error("response is larger than the {limit}-byte limit")]
-    TooLarge { limit: usize },
+    TooLarge {
+        /// The byte limit passed to [`read_body_capped`].
+        limit: usize,
+    },
 
     /// The response body is not what was expected, e.g. not valid JSON.
     /// Retrying would get the same answer, so this is not retried.
     #[error("unexpected response from {url}: {message}")]
-    Decode { url: String, message: String },
+    Decode {
+        /// The URL that was requested.
+        url: String,
+        /// What was wrong with the response body.
+        message: String,
+    },
 
     /// The request has a streaming body, which can be sent only once, but a
     /// retry was attempted. [`RetryPolicy::send`] sends such a request once
     /// and does not retry it, so this is not expected in practice.
     #[error("the request to {url} has a streaming body and cannot be sent again")]
-    NotRepeatable { url: String },
+    NotRepeatable {
+        /// The URL whose request could not be sent again.
+        url: String,
+    },
 }
 
 fn body_suffix(body: &str) -> String {
@@ -216,7 +231,7 @@ impl Retryable for HttpError {
                     || error.is_request()
                     || broke_off_mid_body(error)
             }
-            _ => false,
+            Self::TooLarge { .. } | Self::Decode { .. } | Self::NotRepeatable { .. } => false,
         }
     }
 

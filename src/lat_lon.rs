@@ -20,7 +20,12 @@ pub enum LatLonError {
     /// The latitude is outside ±90°, the longitude outside ±180°, or one is
     /// not finite.
     #[error("coordinates out of range: {lat}, {lon}")]
-    OutOfRange { lat: f64, lon: f64 },
+    OutOfRange {
+        /// The latitude that was rejected, in degrees.
+        lat: f64,
+        /// The longitude that was rejected, in degrees.
+        lon: f64,
+    },
 }
 
 /// Mean radius of the Earth, as the haversine distances here use it.
@@ -30,9 +35,15 @@ pub const EARTH_RADIUS_KM: f64 = 6371.0;
 /// out at all.
 const EARTH_IRI_SUFFIX: &str = "://www.wikidata.org/entity/Q2>";
 
+/// A latitude/longitude pair in degrees on Earth, serialized as JSON
+/// `{"lat": …, "lon": …}`.
+///
+/// The fields are public and not checked; use [`Self::try_new`] to validate.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LatLon {
+    /// Latitude in degrees; north positive, within ±90 for a valid coordinate.
     pub lat: f64,
+    /// Longitude in degrees; east positive, within ±180 for a valid coordinate.
     pub lon: f64,
 }
 
@@ -181,9 +192,13 @@ pub fn parse_distance_m(s: &str) -> Option<f64> {
 /// exact distance check.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BoundingBox {
+    /// Southern edge, in degrees.
     pub min_lat: f64,
+    /// Northern edge, in degrees.
     pub max_lat: f64,
+    /// Western edge, in degrees; `-180` when the box spans all longitudes.
     pub min_lon: f64,
+    /// Eastern edge, in degrees; `180` when the box spans all longitudes.
     pub max_lon: f64,
 }
 

@@ -97,13 +97,20 @@ pub enum SparqlError {
     /// query because it ran too long. Retrying the same query is unlikely to
     /// help.
     #[error("SPARQL query timed out (HTTP {status}): {message}")]
-    Timeout { status: u16, message: String },
+    Timeout {
+        /// HTTP status the endpoint or gateway answered with.
+        status: u16,
+        /// The endpoint's explanation, extracted from its error body.
+        message: String,
+    },
 
     /// The endpoint is rate-limiting this client. `retry_after` is the wait it
     /// asked for, if it named one.
     #[error("SPARQL endpoint is rate-limiting requests: {message}")]
     RateLimited {
+        /// Wait the server asked for via `Retry-After`, if it named one.
         retry_after: Option<Duration>,
+        /// The endpoint's explanation, extracted from its error body.
         message: String,
     },
 
@@ -111,15 +118,22 @@ pub enum SparqlError {
     /// or the endpoint being unavailable (HTTP 5xx). `message` is the
     /// endpoint's own explanation, extracted from whatever format it used.
     #[error("SPARQL endpoint returned HTTP {status}: {message}")]
-    Endpoint { status: u16, message: String },
+    Endpoint {
+        /// HTTP status the endpoint answered with.
+        status: u16,
+        /// The endpoint's explanation, extracted from its error body.
+        message: String,
+    },
 
     /// The endpoint reported success but the body is not a SPARQL JSON
     /// result — typically an error page from a proxy, or a result truncated
     /// by a timeout part-way through streaming it.
     #[error("SPARQL endpoint did not return a valid JSON result; response began: {snippet:?}")]
     InvalidResponse {
+        /// The JSON parser's error.
         #[source]
         source: serde_json::Error,
+        /// Up to 200 characters from the start of the response body.
         snippet: String,
     },
 
@@ -129,8 +143,11 @@ pub enum SparqlError {
     /// [`Self::Endpoint`].
     #[error("SPARQL endpoint sent {content_type:?} where {expected} was expected: {message}")]
     UnexpectedContentType {
+        /// The `Content-Type` the response actually carried.
         content_type: String,
+        /// The media type that was requested, `CSV` or `TSV`.
         expected: &'static str,
+        /// The explanation extracted from the unexpected body.
         message: String,
     },
 
@@ -143,7 +160,10 @@ pub enum SparqlError {
     /// [`SparqlClient::with_max_response_bytes`]; reading it was abandoned.
     /// Retrying the same query is pointless.
     #[error("SPARQL result is larger than the {limit}-byte limit")]
-    ResponseTooLarge { limit: usize },
+    ResponseTooLarge {
+        /// The configured limit, in bytes.
+        limit: usize,
+    },
 
     /// The result could not be turned into a table.
     #[error(transparent)]
@@ -190,7 +210,14 @@ impl SparqlError {
             Self::RateLimited { .. } => true,
             Self::Endpoint { status, .. } => *status >= 500,
             Self::Http(error) => !error.is_timeout() && !error.is_builder(),
-            _ => false,
+            Self::Io(_)
+            | Self::Timeout { .. }
+            | Self::InvalidResponse { .. }
+            | Self::UnexpectedContentType { .. }
+            | Self::NotBoolean
+            | Self::ResponseTooLarge { .. }
+            | Self::Table(_)
+            | Self::ParseTask => false,
         }
     }
 }
@@ -273,6 +300,7 @@ impl SparqlClient {
         self
     }
 
+    /// The endpoint this client sends queries to.
     pub fn endpoint(&self) -> &SparqlEndpoint {
         &self.endpoint
     }

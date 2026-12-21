@@ -27,24 +27,38 @@ pub enum OAuthError {
     /// The consumer ini file could not be read.
     #[error("cannot read {path}: {source}")]
     ConfigRead {
+        /// Path of the ini file that could not be read.
         path: String,
+        /// Underlying I/O error.
         #[source]
         source: std::io::Error,
     },
 
     /// The consumer ini file lacks a required key.
     #[error("{path} lacks '{key}'")]
-    ConfigMissing { path: String, key: &'static str },
+    ConfigMissing {
+        /// Path of the ini file that was checked.
+        path: String,
+        /// Name of the missing key.
+        key: &'static str,
+    },
 
     /// A URL could not be parsed while signing a request.
     #[error("invalid URL {url}: {message}")]
-    InvalidUrl { url: String, message: String },
+    InvalidUrl {
+        /// The URL that failed to parse.
+        url: String,
+        /// Parser error message.
+        message: String,
+    },
 
     /// The request could not be sent, or the server answered with an error
     /// status.
     #[error("{operation}: {source}")]
     Request {
+        /// What was being attempted.
         operation: &'static str,
+        /// The HTTP client error.
         #[source]
         source: reqwest::Error,
     },
@@ -52,22 +66,33 @@ pub enum OAuthError {
     /// The response body could not be read as JSON.
     #[error("{operation}: {source}")]
     Response {
+        /// What was being attempted.
         operation: &'static str,
+        /// The JSON decoding error.
         #[source]
         source: reqwest::Error,
     },
 
     /// The OAuth server answered with an error object.
     #[error("OAuth error: {message}")]
-    Api { message: String },
+    Api {
+        /// Error reported by the OAuth server.
+        message: String,
+    },
 
     /// The answer lacked the expected token fields.
     #[error("unexpected OAuth answer: {answer}")]
-    UnexpectedAnswer { answer: String },
+    UnexpectedAnswer {
+        /// Raw server answer (JSON text).
+        answer: String,
+    },
 
     /// The HMAC key could not be set up.
     #[error("cannot sign the request: {message}")]
-    Signing { message: String },
+    Signing {
+        /// Why HMAC setup failed.
+        message: String,
+    },
 
     /// Too many logins are already waiting for their callback.
     #[error("Too many logins in progress, please try again later.")]
@@ -93,6 +118,7 @@ impl std::fmt::Debug for Consumer {
 }
 
 impl Consumer {
+    /// Creates a consumer from its key, secret and user-agent string.
     pub fn new(
         key: impl Into<String>,
         secret: impl Into<String>,
@@ -105,18 +131,22 @@ impl Consumer {
         }
     }
 
+    /// The consumer key (`consumerKey`).
     pub fn key(&self) -> &str {
         &self.key
     }
 
+    /// The consumer secret (`consumerSecret`).
     pub fn secret(&self) -> &str {
         &self.secret
     }
 
+    /// User-agent string sent with every request.
     pub fn agent(&self) -> &str {
         &self.agent
     }
 
+    /// Reads `consumerKey`, `consumerSecret` and `agent` from an ini-style file.
     pub fn from_ini(path: &Path) -> Result<Self, OAuthError> {
         let text = std::fs::read_to_string(path).map_err(|source| OAuthError::ConfigRead {
             path: path.display().to_string(),
@@ -148,7 +178,9 @@ impl Consumer {
 /// A request or access token.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Token {
+    /// Token key (the `oauth_token` value).
     pub key: String,
+    /// Token secret used in request signing.
     pub secret: String,
 }
 
@@ -160,6 +192,7 @@ impl std::fmt::Debug for Token {
     }
 }
 
+/// Signed OAuth 1.0a client for one consumer.
 #[derive(Debug, Clone)]
 pub struct OAuth {
     consumer: Consumer,
@@ -169,6 +202,8 @@ pub struct OAuth {
 }
 
 impl OAuth {
+    /// Uses MediaWiki's `Special:OAuth` on www.mediawiki.org as the OAuth base
+    /// and public URL.
     pub fn new(consumer: Consumer, http: reqwest::Client) -> Self {
         Self {
             consumer,
@@ -187,6 +222,7 @@ impl OAuth {
         self
     }
 
+    /// The consumer this client signs with.
     pub fn consumer(&self) -> &Consumer {
         &self.consumer
     }
@@ -439,19 +475,24 @@ fn encode(s: &str) -> String {
 /// names, so that tools sharing this host cannot pick up each other's login.
 #[derive(Debug, Clone, Copy)]
 pub struct Session {
+    /// Access-token cookie name; prefixed per tool.
     pub name: &'static str,
+    /// Cookie path, typically `/` or the tool's directory.
     pub path: &'static str,
 }
 
 impl Session {
+    /// Reads the stored access token, if the jar holds a valid one.
     pub fn access_token(&self, jar: &PrivateCookieJar) -> Option<Token> {
         Self::read(jar, self.name)
     }
 
+    /// Reads the pending handshake request token, if any.
     pub fn request_token(&self, jar: &PrivateCookieJar) -> Option<Token> {
         Self::read(jar, &self.handshake_name())
     }
 
+    /// Stores a request token for the login handshake; expires after 60 minutes.
     pub fn with_request_token(&self, jar: PrivateCookieJar, token: &Token) -> PrivateCookieJar {
         jar.add(self.cookie(
             self.handshake_name(),
@@ -516,6 +557,7 @@ pub struct PendingTokens {
 }
 
 impl PendingTokens {
+    /// Creates a store holding at most `max` tokens for `ttl` each.
     pub fn new(ttl: std::time::Duration, max: usize) -> Self {
         Self {
             ttl,

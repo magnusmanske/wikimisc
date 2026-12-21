@@ -87,6 +87,11 @@ mod tests {
             Some(SparqlValue::Literal("Earth".to_string()))
         );
         assert_eq!(table.get_row_col(1, 1), None);
+        assert_eq!(table.get_row_col(0, 99), None);
+        assert_eq!(
+            table.get_row_col(1, 0),
+            Some(SparqlValue::Entity("Q2".to_string()))
+        );
         assert_eq!(table.get_row_col(99, 0), None);
     }
 

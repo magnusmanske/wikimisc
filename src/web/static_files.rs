@@ -6,9 +6,12 @@
 
 use percent_encoding::percent_decode_str;
 
+/// Whether a requested path may be served.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Verdict {
+    /// The path may be served.
     Public,
+    /// The path must not be served.
     Private,
     /// Public only if this path, relative to the root, is a directory.
     IfDirectory(String),

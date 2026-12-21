@@ -26,11 +26,19 @@ use thiserror::Error;
 pub enum SsrfError {
     /// The URL could not be parsed.
     #[error("invalid URL '{url}': {message}")]
-    InvalidUrl { url: String, message: String },
+    InvalidUrl {
+        /// The raw URL string that failed to parse.
+        url: String,
+        /// The parser's error description.
+        message: String,
+    },
 
     /// The URL does not use the HTTP or HTTPS scheme.
     #[error("refusing non-HTTP scheme '{scheme}'")]
-    NonHttpScheme { scheme: String },
+    NonHttpScheme {
+        /// The lower-case scheme that is not `http` or `https`.
+        scheme: String,
+    },
 
     /// The URL has no host component.
     #[error("URL has no host")]
@@ -38,7 +46,10 @@ pub enum SsrfError {
 
     /// The URL names an IP address in a range that must not be fetched.
     #[error("refusing to fetch blocked address {ip} (private/loopback/link-local/reserved)")]
-    BlockedAddress { ip: IpAddr },
+    BlockedAddress {
+        /// The literal host IP found in a blocked range.
+        ip: IpAddr,
+    },
 
     /// The redirect chain exceeded the `MAX_REDIRECTS` limit.
     #[error("too many redirects (>{MAX_REDIRECTS})")]
@@ -51,7 +62,9 @@ pub enum SsrfError {
     /// Sending the request failed.
     #[error("fetch of '{url}' failed: {source}")]
     Request {
+        /// The URL that was requested.
         url: String,
+        /// The underlying transport failure.
         #[source]
         source: reqwest::Error,
     },
@@ -59,7 +72,9 @@ pub enum SsrfError {
     /// Reading the response body failed.
     #[error("response from '{url}': {source}")]
     Response {
+        /// The URL whose response could not be read.
         url: String,
+        /// The body-read or HTTP failure.
         #[source]
         source: HttpError,
     },

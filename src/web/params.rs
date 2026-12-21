@@ -5,6 +5,7 @@
 use serde::de::DeserializeOwned;
 use std::collections::HashMap;
 
+/// A parameter parsing or deserialization failure, holding the error message.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 #[error("invalid parameters: {0}")]
 pub struct ParamError(pub String);

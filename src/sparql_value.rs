@@ -1,4 +1,4 @@
-/// Parses and stores values from a SPARQL JSON result.
+//! Parses and stores values from a SPARQL JSON result.
 use crate::entity_id::EntityId;
 use crate::lat_lon::LatLon;
 use regex::Regex;
@@ -34,13 +34,23 @@ fn captures<'t>(re: &Option<Regex>, text: &'t str) -> Option<regex::Captures<'t>
     re.as_ref()?.captures(text)
 }
 
+/// A typed SPARQL binding value.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SparqlValue {
+    /// A Wikidata entity item or property ID (e.g. `Q42`), not the full URI.
     Entity(String),
+    /// A Commons file name (e.g. `Example.jpg`) from a `Special:FilePath`
+    /// URI.
     File(String),
+    /// Any other IRI, kept verbatim.
     Uri(String),
+    /// A date/time string in the engine's normalized form, with the
+    /// `T00:00:00Z` suffix dropped when it encodes a date of day precision
+    /// or coarser.
     Time(String),
+    /// A WGS84 point on Earth.
     Location(LatLon),
+    /// A literal's raw lexical value, or a blank node identifier.
     Literal(String),
 }
 
@@ -56,50 +66,55 @@ impl SparqlValue {
     /// Parses one binding of a SPARQL JSON result. The lexical forms of WDQS
     /// (Blazegraph) and QLever differ in places, and both are understood.
     pub fn new_from_json(j: &Value) -> Option<Self> {
+        let kind = j["type"].as_str()?;
         let value = j["value"].as_str()?;
-        match j["type"].as_str() {
-            Some("uri") => Self::from_uri(value),
+        Self::from_parts(kind, value.to_string(), j["datatype"].as_str())
+    }
+
+    /// Builds a value from the fields of one binding, taking ownership of the
+    /// text so variants that keep it as is do not copy it.
+    fn from_parts(kind: &str, value: String, datatype: Option<&str>) -> Option<Self> {
+        match kind {
+            "uri" => Self::from_uri(value),
             // `typed-literal` is the pre-recommendation spelling some
             // endpoints still emit for a literal with a datatype.
-            Some("literal") | Some("typed-literal") => {
-                Some(Self::from_literal(value, j["datatype"].as_str()))
-            }
-            Some("bnode") => Some(SparqlValue::Literal(value.to_string())),
+            "literal" | "typed-literal" => Some(Self::from_literal(value, datatype)),
+            "bnode" => Some(SparqlValue::Literal(value)),
             _ => None,
         }
     }
 
-    fn from_uri(value: &str) -> Option<Self> {
-        if let Some(caps) = captures(&RE_ENTITY, value) {
+    fn from_uri(value: String) -> Option<Self> {
+        if let Some(caps) = captures(&RE_ENTITY, &value) {
             return caps
                 .get(1)
                 .map(|entity| SparqlValue::Entity(entity.as_str().to_string()));
         }
         // A file name whose percent-encoding is not UTF-8 cannot be decoded,
         // so it stays a plain URI rather than failing the whole result.
-        let file = captures(&RE_FILE, value)
+        let file = captures(&RE_FILE, &value)
             .and_then(|caps| urlencoding::decode(caps.get(1)?.as_str()).ok())
             .map(|file| SparqlValue::File(file.replace('_', " ")));
-        Some(file.unwrap_or_else(|| SparqlValue::Uri(value.to_string())))
+        Some(file.unwrap_or(SparqlValue::Uri(value)))
     }
 
-    fn from_literal(value: &str, datatype: Option<&str>) -> Self {
+    fn from_literal(value: String, datatype: Option<&str>) -> Self {
         match datatype {
             // Geometries other than a point on Earth have no typed
             // representation, so they keep their WKT text.
             // `LatLon::from_wkt` reads Blazegraph's `Point(…)` and QLever's
             // `POINT(…)`, and rejects a point on another globe: a `LatLon` has
             // none, so it would read as a place on Earth.
-            Some(WKT_LITERAL) => LatLon::from_wkt(value)
+            Some(WKT_LITERAL) => LatLon::from_wkt(&value)
                 .map(SparqlValue::Location)
-                .unwrap_or_else(|| SparqlValue::Literal(value.to_string())),
+                .unwrap_or(SparqlValue::Literal(value)),
             Some(XSD_DATE_TIME) => {
-                let date = captures(&RE_DATE, value)
+                let date = captures(&RE_DATE, &value)
                     .and_then(|caps| caps.get(1).or_else(|| caps.get(2)))
-                    .map_or(value, |date| date.as_str());
-                SparqlValue::Time(date.to_string())
+                    .map(|date| date.as_str().to_string());
+                SparqlValue::Time(date.unwrap_or(value))
             }
-            _ => SparqlValue::Literal(value.to_string()),
+            _ => SparqlValue::Literal(value),
         }
     }
 }
@@ -155,10 +170,25 @@ impl Serialize for SparqlValue {
     }
 }
 
+/// One SPARQL JSON binding, deserialised directly instead of going through a
+/// `serde_json::Value` map. Unknown fields (`xml:lang`) are ignored.
+#[derive(serde::Deserialize)]
+struct Binding {
+    #[serde(rename = "type")]
+    kind: String,
+    value: String,
+    #[serde(default)]
+    datatype: Option<String>,
+}
+
 impl<'de> serde::Deserialize<'de> for SparqlValue {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let json: serde_json::value::Value = serde_json::value::Value::deserialize(deserializer)?;
-        Self::new_from_json(&json)
+        let Binding {
+            kind,
+            value,
+            datatype,
+        } = Binding::deserialize(deserializer)?;
+        Self::from_parts(&kind, value, datatype.as_deref())
             .ok_or_else(|| serde::de::Error::custom("Could not parse SparqlValue from JSON"))
     }
 }
@@ -179,6 +209,16 @@ mod tests {
         let json = r#"{"type":"literal","value":"GB-CAM"}"#;
         let value: SparqlValue = serde_json::from_str(json).unwrap();
         assert_eq!(value, SparqlValue::Literal("GB-CAM".to_string()));
+    }
+
+    #[test]
+    fn test_deserialize_unknown_type_or_missing_value_is_an_error() {
+        assert!(serde_json::from_str::<SparqlValue>(r#"{"type":"unknown","value":"x"}"#).is_err());
+        assert!(serde_json::from_str::<SparqlValue>(r#"{"type":"literal"}"#).is_err());
+        // Unknown fields such as `xml:lang` are ignored.
+        let value: SparqlValue =
+            serde_json::from_str(r#"{"type":"literal","xml:lang":"en","value":"x"}"#).unwrap();
+        assert_eq!(value, SparqlValue::Literal("x".to_string()));
     }
 
     #[test]

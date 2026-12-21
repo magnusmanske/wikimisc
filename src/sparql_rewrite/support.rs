@@ -2,7 +2,7 @@
 //! edits into the query text, and finding fresh variable names.
 
 use crate::sparql_endpoint::WIKIDATA_PREFIXES;
-use crate::sparql_lexer::{Brackets, Token, TokenKind};
+use crate::sparql_lexer::{prefix_declarations, Brackets, Token, TokenKind};
 use std::collections::{HashMap, HashSet};
 
 /// A text edit: replace the byte range `start..end` of the query.
@@ -32,15 +32,7 @@ pub(super) struct Prefixes<'a> {
 impl<'a> Prefixes<'a> {
     /// The prefixes `tokens` declare, by name (without `:`).
     pub fn of(tokens: &[Token<'a>]) -> Self {
-        let declared = tokens
-            .windows(3)
-            .filter(|w| w[0].is_keyword("PREFIX") && w[2].kind == TokenKind::Iri)
-            .filter_map(|w| {
-                let name = w[1].text.strip_suffix(':')?;
-                let iri = w[2].text.get(1..w[2].text.len() - 1)?;
-                Some((name, iri))
-            })
-            .collect();
+        let declared = prefix_declarations(tokens).collect();
         Self { declared }
     }
 

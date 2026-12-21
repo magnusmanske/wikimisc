@@ -28,7 +28,9 @@ pub enum QleverRewrite {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum UnsupportedQleverRewrite {
+    /// Named subqueries could not be rewritten, with the reason.
     NamedSubqueries(UnsupportedNamedSubquery),
+    /// The label service could not be rewritten, with the reason.
     LabelService(UnsupportedLabelService),
 }
 

@@ -45,7 +45,12 @@ pub enum EntityIdError {
     /// The text is a valid ID, but of another kind than the one asked for
     /// (`P31` where an item was expected).
     #[error("'{input}' is not a {expected} ID")]
-    WrongKind { input: String, expected: EntityKind },
+    WrongKind {
+        /// The text that was given; a valid ID of another kind.
+        input: String,
+        /// The kind the caller asked for.
+        expected: EntityKind,
+    },
 }
 
 /// The kinds of Wikibase entities.
@@ -53,12 +58,19 @@ pub enum EntityIdError {
 /// The order of the variants is the order [`EntityId`]s sort in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum EntityKind {
+    /// An item, `Q` (`Q42`).
     Item,
+    /// A property, `P` (`P31`).
     Property,
+    /// A lexeme, `L` (`L7`).
     Lexeme,
+    /// A form of a lexeme, `F` after the dash (`L7-F2`).
     Form,
+    /// A sense of a lexeme, `S` after the dash (`L7-S1`).
     Sense,
+    /// The MediaInfo entity of a Commons file page, `M` (`M123`).
     MediaInfo,
+    /// An entity schema, `E` (`E10`).
     EntitySchema,
 }
 
@@ -364,6 +376,8 @@ macro_rules! lexeme_sub_id {
             /// The kind of entity this type identifies.
             pub const KIND: EntityKind = EntityKind::$kind;
 
+            /// The numbered form/sense `number` of `lexeme` (`L7-F2` for
+            /// `(L7, 2)`). Unchecked: `number` should be non-zero.
             pub const fn new(lexeme: LexemeId, number: u64) -> Self {
                 Self { lexeme, number }
             }
@@ -474,12 +488,19 @@ lexeme_sub_id!(
 /// Sorts by kind first (in the order of [`EntityKind`]), then by number.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum EntityId {
+    /// An item (`Q42`).
     Item(ItemId),
+    /// A property (`P31`).
     Property(PropertyId),
+    /// A lexeme (`L7`).
     Lexeme(LexemeId),
+    /// A form of a lexeme (`L7-F2`).
     Form(FormId),
+    /// A sense of a lexeme (`L7-S1`).
     Sense(SenseId),
+    /// The MediaInfo entity of a Commons file page (`M123`).
     MediaInfo(MediaInfoId),
+    /// An entity schema (`E10`).
     EntitySchema(EntitySchemaId),
 }
 
@@ -515,9 +536,10 @@ impl EntityId {
     /// sense, the entity itself otherwise.
     pub const fn page_entity(self) -> Self {
         match self {
+            Self::Item(_) | Self::Property(_) | Self::Lexeme(_) | Self::MediaInfo(_) => self,
+            Self::EntitySchema(_) => self,
             Self::Form(id) => Self::Lexeme(id.lexeme()),
             Self::Sense(id) => Self::Lexeme(id.lexeme()),
-            other => other,
         }
     }
 
@@ -531,7 +553,12 @@ impl EntityId {
     pub const fn as_item(self) -> Option<ItemId> {
         match self {
             Self::Item(id) => Some(id),
-            _ => None,
+            Self::Property(_)
+            | Self::Lexeme(_)
+            | Self::Form(_)
+            | Self::Sense(_)
+            | Self::MediaInfo(_)
+            | Self::EntitySchema(_) => None,
         }
     }
 
@@ -539,7 +566,12 @@ impl EntityId {
     pub const fn as_property(self) -> Option<PropertyId> {
         match self {
             Self::Property(id) => Some(id),
-            _ => None,
+            Self::Item(_)
+            | Self::Lexeme(_)
+            | Self::Form(_)
+            | Self::Sense(_)
+            | Self::MediaInfo(_)
+            | Self::EntitySchema(_) => None,
         }
     }
 
@@ -581,7 +613,12 @@ impl EntityId {
     pub fn uri(self) -> String {
         let base = match self {
             Self::MediaInfo(_) => COMMONS_ENTITY_PREFIX,
-            _ => WIKIDATA_ENTITY_PREFIX,
+            Self::Item(_)
+            | Self::Property(_)
+            | Self::Lexeme(_)
+            | Self::Form(_)
+            | Self::Sense(_)
+            | Self::EntitySchema(_) => WIKIDATA_ENTITY_PREFIX,
         };
         format!("{base}{self}")
     }
@@ -598,7 +635,11 @@ impl EntityId {
         let fragment = match self {
             Self::Form(id) => format!("#F{}", id.number()),
             Self::Sense(id) => format!("#S{}", id.number()),
-            _ => String::new(),
+            Self::Item(_)
+            | Self::Property(_)
+            | Self::Lexeme(_)
+            | Self::MediaInfo(_)
+            | Self::EntitySchema(_) => String::new(),
         };
         Some(format!("{prefix}{page}{fragment}"))
     }
@@ -701,6 +742,7 @@ pub mod serde_numeric {
     use super::{FromIdInput, IdVisitor, NumericId};
     use serde::{Deserializer, Serializer};
 
+    /// Serializes the ID as a bare JSON number (`42`), not a string (`"Q42"`).
     pub fn serialize<T: NumericId, S: Serializer>(
         id: &T,
         serializer: S,
@@ -708,6 +750,7 @@ pub mod serde_numeric {
         serializer.serialize_u64(id.number())
     }
 
+    /// Deserializes from a bare number or a string, parsed leniently.
     pub fn deserialize<'de, T, D>(deserializer: D) -> Result<T, D::Error>
     where
         T: NumericId + FromIdInput,
@@ -721,6 +764,7 @@ pub mod serde_numeric {
         use super::super::{FromIdInput, NumericId};
         use serde::{Deserialize, Deserializer, Serializer};
 
+        /// Serializes `Some(id)` as a bare number and `None` as `null`.
         pub fn serialize<T: NumericId, S: Serializer>(
             id: &Option<T>,
             serializer: S,
@@ -731,6 +775,8 @@ pub mod serde_numeric {
             }
         }
 
+        /// Deserializes `null` as `None`, anything else as `Some`, from a bare
+        /// number or a string parsed leniently.
         pub fn deserialize<'de, T, D>(deserializer: D) -> Result<Option<T>, D::Error>
         where
             T: NumericId + FromIdInput,

@@ -33,6 +33,8 @@ static IS_ON_TOOLFORGE: LazyLock<bool> = LazyLock::new(|| {
     )
 });
 
+/// Detects whether the current process is running on Toolforge; see the
+/// module documentation.
 pub struct ToolforgeApp {}
 
 impl ToolforgeApp {

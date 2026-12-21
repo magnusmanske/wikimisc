@@ -17,6 +17,7 @@ pub struct TimedCache<T> {
 }
 
 impl<T> TimedCache<T> {
+    /// Creates an empty cache whose values are fresh for `max_age`.
     pub const fn new(max_age: Duration) -> Self {
         Self {
             max_age,
@@ -56,6 +57,7 @@ impl<T> TimedCache<T> {
 /// The values of a [`TimedMap`] and when each was fetched.
 type Entries<K, V> = Mutex<Option<HashMap<K, (Instant, Arc<V>)>>>;
 
+/// A bounded cache of one value per key, fresh for `max_age`.
 pub struct TimedMap<K, V> {
     max_age: Duration,
     capacity: usize,
@@ -63,6 +65,8 @@ pub struct TimedMap<K, V> {
 }
 
 impl<K: Eq + Hash, V> TimedMap<K, V> {
+    /// Creates an empty cache holding at most `capacity` keys, each fresh for
+    /// `max_age`.
     pub const fn new(max_age: Duration, capacity: usize) -> Self {
         Self {
             max_age,
@@ -106,6 +110,8 @@ pub struct KeyedCache<T> {
 }
 
 impl<T> KeyedCache<T> {
+    /// Creates an empty cache holding at most `max_keys` keys, each fresh for
+    /// `max_age`.
     pub const fn new(max_age: Duration, max_keys: usize) -> Self {
         Self {
             max_age,

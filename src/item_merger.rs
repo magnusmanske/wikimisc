@@ -28,7 +28,10 @@ use regex::Regex;
 
 use std::cmp::Ordering;
 use std::sync::LazyLock;
-use wikibase::*;
+use wikibase::{
+    DataValue, EntityTrait, ItemEntity, LocaleString, Reference, SiteLink, Snak, SnakDataType,
+    Statement, StatementRank, TimeValue, Value,
+};
 
 // Literal patterns, held as `Option<Regex>` so a pattern that somehow failed to
 // compile degrades to exact timestamp comparison rather than panicking in a
@@ -36,6 +39,8 @@ use wikibase::*;
 static YEAR_FIX: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"-\d\d-\d\dT").ok());
 static MONTH_FIX: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"-\d\dT").ok());
 
+/// Stateful merger around a base item: absorbs incoming entities and produces
+/// the [`MergeDiff`] for each [`Self::merge`] call.
 #[derive(Debug, Clone)]
 pub struct ItemMerger {
     item: ItemEntity,
@@ -43,6 +48,7 @@ pub struct ItemMerger {
 }
 
 impl ItemMerger {
+    /// A merger around the base item `item`, with no qualifier-match exceptions.
     pub fn new(item: ItemEntity) -> Self {
         Self {
             item,
@@ -91,11 +97,11 @@ impl ItemMerger {
             .filter(|d| !self.item.labels().contains(d))
             .filter(|d| !self.item.aliases().contains(d))
             .collect();
-        diff.descriptions.append(&mut new_ones.clone());
+        diff.descriptions.extend_from_slice(&new_ones);
         self.item.descriptions_mut().append(&mut new_ones);
 
         // Aliases
-        new_aliases.append(&mut other.aliases().clone());
+        new_aliases.extend_from_slice(other.aliases());
         new_aliases.sort_by(Self::compare_locale_string);
         new_aliases.dedup();
         diff.aliases = new_aliases
@@ -123,7 +129,7 @@ impl ItemMerger {
                 .cloned()
                 .collect();
             if !new_ones.is_empty() {
-                diff.sitelinks = new_ones.clone();
+                diff.sitelinks.clone_from(&new_ones);
                 // A fresh `ItemEntity` has no sitelink list at all, so create one
                 // rather than discarding the incoming links.
                 self.item
@@ -165,8 +171,10 @@ impl ItemMerger {
                 Self::is_snak_identical(new_claim.main_snak(), existing_claim.main_snak())
             })
             .filter(|existing_claim| {
-                let property = existing_claim.main_snak().property().to_string();
-                self.properties_ignore_qualifier_match.contains(&property)
+                let property = existing_claim.main_snak().property();
+                self.properties_ignore_qualifier_match
+                    .iter()
+                    .any(|ignored| ignored.as_str() == property)
                     || Self::are_qualifiers_compatible(
                         new_claim.qualifiers(),
                         existing_claim.qualifiers(),
@@ -221,7 +229,7 @@ impl ItemMerger {
         Some(new_claim)
     }
 
-    fn merge_qualifiers(new_qualifiers: &Vec<Snak>, existing_qualifiers: &Vec<Snak>) -> Vec<Snak> {
+    fn merge_qualifiers(new_qualifiers: &[Snak], existing_qualifiers: &[Snak]) -> Vec<Snak> {
         // Start with existing qualifiers
         let mut qualifier_snaks = existing_qualifiers.to_owned();
         // Add new qualifiers, if they do not exist yet
@@ -237,6 +245,8 @@ impl ItemMerger {
         qualifier_snaks
     }
 
+    /// External-ID snaks in `reference` as property-number plus string value;
+    /// other snak types and non-string data values are ignored.
     pub fn get_external_ids_from_reference(reference: &Reference) -> Vec<ExternalId> {
         reference
             .snaks()
@@ -253,6 +263,8 @@ impl ItemMerger {
             .collect()
     }
 
+    /// URL snaks (e.g. P854 reference URLs) in `reference` as their string
+    /// values; other snak types and non-string data values are ignored.
     pub fn get_reference_urls_from_reference(reference: &Reference) -> Vec<String> {
         reference
             .snaks()
@@ -327,6 +339,8 @@ impl ItemMerger {
         dv1 == dv2
     }
 
+    /// Whether two time values are identical; for precision 9 (year) and 10
+    /// (month), undefined components are blanked before comparing.
     pub fn is_time_value_identical(t1: &TimeValue, t2: &TimeValue) -> bool {
         if t1.precision() != t2.precision()
             || t1.calendarmodel() != t2.calendarmodel()
@@ -374,6 +388,7 @@ impl ItemMerger {
             .all(|q| sup.iter().any(|e| Self::is_snak_identical(q, e)))
     }
 
+    /// Whether two qualifier lists contain the same snaks, ignoring order.
     pub fn are_qualifiers_identical(q1: &[Snak], q2: &[Snak]) -> bool {
         if q1.is_empty() && q2.is_empty() {
             return true;
@@ -381,15 +396,17 @@ impl ItemMerger {
         if q1.len() != q2.len() {
             return false;
         }
-        let mut q1 = q1.to_vec();
-        let mut q2 = q2.to_vec();
-        q1.sort_by(Self::compare_snak);
-        q2.sort_by(Self::compare_snak);
+        let mut q1: Vec<_> = q1.iter().map(|s| (Self::snak_sort_key(s), s)).collect();
+        let mut q2: Vec<_> = q2.iter().map(|s| (Self::snak_sort_key(s), s)).collect();
+        q1.sort_by(|a, b| Self::compare_snak_keys(&a.0, &b.0));
+        q2.sort_by(|a, b| Self::compare_snak_keys(&a.0, &b.0));
         !q1.iter()
             .zip(q2.iter())
-            .any(|(snak1, snak2)| !Self::is_snak_identical(snak1, snak2))
+            .any(|((_, snak1), (_, snak2))| !Self::is_snak_identical(snak1, snak2))
     }
 
+    /// For date claims (P569, P570), marks `new_claim` deprecated when the
+    /// item already has a claim for that property with a higher precision.
     pub fn check_new_claim_for_dates(&self, new_claim: &mut Statement) {
         let prop = new_claim.property();
         if prop != "P569" && prop != "P570" {
@@ -406,7 +423,7 @@ impl ItemMerger {
                 .claims()
                 .iter()
                 .filter(|c| c.property() == prop)
-                .filter_map(|c| c.main_snak().data_value().to_owned())
+                .filter_map(|c| c.main_snak().data_value().as_ref())
                 .filter_map(|dv| match dv.value() {
                     Value::Time(t) => Some(*t.precision()),
                     _ => None,
@@ -419,6 +436,7 @@ impl ItemMerger {
         }
     }
 
+    /// Orders locale strings by language, then by value.
     pub fn compare_locale_string(a: &LocaleString, b: &LocaleString) -> Ordering {
         match a.language().cmp(b.language()) {
             Ordering::Equal => a.value().cmp(b.value()),
@@ -426,22 +444,25 @@ impl ItemMerger {
         }
     }
 
+    /// Ordering key for a snak: property, then snak type (separating
+    /// `novalue` from `somevalue`, which have the same absent data value; see
+    /// `is_snak_identical`), then the serialised data value for a stable,
+    /// deterministic order.
+    fn snak_sort_key(snak: &Snak) -> (&str, &str, String) {
+        (
+            snak.property(),
+            snak.snak_type().string_mapping(),
+            serde_json::to_string(snak.data_value()).unwrap_or_default(),
+        )
+    }
+
+    fn compare_snak_keys(a: &(&str, &str, String), b: &(&str, &str, String)) -> Ordering {
+        a.cmp(b)
+    }
+
+    #[cfg(test)]
     fn compare_snak(snak1: &Snak, snak2: &Snak) -> Ordering {
-        // The snak type separates `novalue` from `somevalue`, which have the
-        // same (absent) data value; see `is_snak_identical`.
-        let type1 = snak1.snak_type().string_mapping();
-        let type2 = snak2.snak_type().string_mapping();
-        match (snak1.property(), type1).cmp(&(snak2.property(), type2)) {
-            Ordering::Equal => {
-                // Serialise directly to a JSON string for a stable, deterministic ordering.
-                // This avoids the intermediate serde_json::Value allocation that json!() would
-                // produce before calling to_string().
-                let s1 = serde_json::to_string(snak1.data_value()).unwrap_or_default();
-                let s2 = serde_json::to_string(snak2.data_value()).unwrap_or_default();
-                s1.cmp(&s2)
-            }
-            other => other,
-        }
+        Self::compare_snak_keys(&Self::snak_sort_key(snak1), &Self::snak_sort_key(snak2))
     }
 
     /// Adds the labels of `other` the item can take to it and to `diff`, and
@@ -482,6 +503,8 @@ impl ItemMerger {
         demoted
     }
 
+    /// Properties for which claims match on their main snak alone, skipping
+    /// the qualifier-compatibility check when merging.
     pub fn set_properties_ignore_qualifier_match(
         &mut self,
         properties_ignore_qualifier_match: Vec<String>,
@@ -493,6 +516,7 @@ impl ItemMerger {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wikibase::{DataValueType, EntityType, EntityValue, SnakType};
 
     #[test]
     fn test_add_claim_p225_both_with_qualifiers() {

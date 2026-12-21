@@ -7,6 +7,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [0.3.0] - Unreleased
 
 ### Added
+- Criterion benchmarks under `benches/` for the CPU-heavy paths: SPARQL
+  JSON value parsing and table building, SPARQL TSV parsing, query rewrites,
+  `ItemMerger::merge`, and `SiteMatrix` lookups. Dev-only; run by hand.
 - `entity-id` feature: typed entity IDs (`entity_id::{ItemId, PropertyId,
   LexemeId, MediaInfoId, EntitySchemaId, FormId, SenseId, EntityId,
   EntityKind}`) with strict (`FromStr`), lenient (`parse_lenient`) and URI
@@ -92,6 +95,26 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`LNC10-` prefix), P8034 (`_` → `/`). `ExternalId::as_reference` is built by
   `statements::stated_in_reference`.
 - `SparqlApiResult` accepts a response without `head`.
+- `wiki_api::api_patiently` now runs through `retry::RetryPolicy` instead of
+  its own backoff loop: still four retries from 1 s, but with the policy's
+  jitter and `Retry-After` handling (a 429 with `Retry-After` asks for at
+  least that wait, and one beyond the maximum wait is returned as an error), and
+  `WikiApiError` implements `Retryable` (HTTP 429 only).
+- Telemetry runtime failures (failed or resumed pushes, final-push failures,
+  signal-listener setup) are reported through `log` at warn/info instead of
+  raw stderr; a tool without a logger installed no longer sees those lines.
+  The panic-time final push still writes to stderr.
+- Performance: `SparqlValue` deserialises directly instead of through an
+  intermediate `serde_json::Value`; `SparqlTable::from_api_result` moves cells
+  instead of cloning them (cloning only when `head.vars` repeats a variable);
+  `SparqlTable::get_row_col` clones only the requested cell via the new
+  `RowStorage::get_cell` (with a default implementation); `SiteMatrix` builds
+  its wiki/URL lookup maps once and shares them across clones; `ItemMerger`
+  avoids per-candidate allocations and caches snak sort keys; and
+  `Wikidata::items_for_titles` normalises linked titles once.
+- All public items are documented, and `missing_docs` plus
+  `clippy::wildcard_imports` are enforced in the crate's warning set; the CI
+  feature matrix now covers every feature.
 - **Breaking:** the `sparql` feature enables `entity-id`; `external-id`
   enables `entity-id` and `statements`; the `wikibase` re-exports now come with
   the `mediawiki` feature (same crate as before).

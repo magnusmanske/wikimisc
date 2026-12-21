@@ -42,10 +42,12 @@ impl SparqlTsv {
         &self.vars
     }
 
+    /// The result rows as decoded plain values, each in header order.
     pub fn rows(&self) -> &[Vec<String>] {
         &self.rows
     }
 
+    /// Consumes the result and returns its rows without cloning them.
     pub fn into_rows(self) -> Vec<Vec<String>> {
         self.rows
     }

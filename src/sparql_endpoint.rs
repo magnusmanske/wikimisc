@@ -10,7 +10,7 @@
 //! This is plain configuration with no I/O; `sparql_client::SparqlClient`
 //! (feature `sparql-client`) sends the prepared query.
 
-use crate::sparql_lexer::{tokenize, TokenKind};
+use crate::sparql_lexer::{prefix_declarations, tokenize};
 use std::collections::HashSet;
 use std::fmt::Write;
 
@@ -159,6 +159,7 @@ impl SparqlEndpoint {
         })
     }
 
+    /// The SPARQL endpoint URL queries are posted to.
     pub fn url(&self) -> &str {
         &self.url
     }
@@ -191,11 +192,8 @@ impl SparqlEndpoint {
 /// Names of the prefixes `sparql` declares itself: `PREFIX name: <iri>`, with
 /// the keyword case-insensitive and the name not.
 fn declared_prefixes(sparql: &str) -> HashSet<&str> {
-    tokenize(sparql)
-        .windows(3)
-        .filter(|w| w[0].is_keyword("PREFIX") && w[2].kind == TokenKind::Iri)
-        .filter_map(|w| w[1].text.strip_suffix(':'))
-        .collect()
+    let tokens = tokenize(sparql);
+    prefix_declarations(&tokens).map(|(name, _)| name).collect()
 }
 
 #[cfg(test)]
