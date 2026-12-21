@@ -4,3 +4,4 @@ Cargo.lock
 .claude
 CLAUDE.md
 PLAN.md
+/bench.*
