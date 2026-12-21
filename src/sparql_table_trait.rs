@@ -32,7 +32,7 @@ pub trait SparqlTableTrait {
     fn get(&self, row_id: usize) -> Option<SparqlRow>;
 
     /// Return the main variable name, if set.
-    fn main_variable(&self) -> Option<&String>;
+    fn main_variable(&self) -> Option<&str>;
 
     /// Set the main variable name.
     fn set_main_variable(&mut self, main_variable: Option<String>);
@@ -64,7 +64,7 @@ mod tests {
         assert_eq!(table.get_var_index("LABEL"), Some(1)); // case-insensitive
         assert_eq!(table.get_var_index("missing"), None);
         assert_eq!(table.main_column(), Some(0));
-        assert_eq!(table.main_variable(), Some(&"item".to_string()));
+        assert_eq!(table.main_variable(), Some("item"));
 
         table
             .push(vec![

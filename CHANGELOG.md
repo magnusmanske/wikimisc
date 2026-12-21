@@ -115,6 +115,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - All public items are documented, and `missing_docs` plus
   `clippy::wildcard_imports` are enforced in the crate's warning set; the CI
   feature matrix now covers every feature.
+- **Breaking:** `SparqlTable::main_variable` and
+  `SparqlTableTrait::main_variable` return `Option<&str>` instead of
+  `Option<&String>`.
 - **Breaking:** the `sparql` feature enables `entity-id`; `external-id`
   enables `entity-id` and `statements`; the `wikibase` re-exports now come with
   the `mediawiki` feature (same crate as before).

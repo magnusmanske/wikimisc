@@ -135,8 +135,8 @@ impl<S: RowStorage> SparqlTable<S> {
     }
 
     /// The main variable name, if set.
-    pub fn main_variable(&self) -> Option<&String> {
-        self.main_variable.as_ref()
+    pub fn main_variable(&self) -> Option<&str> {
+        self.main_variable.as_deref()
     }
 
     /// Set the main variable name.
@@ -146,8 +146,10 @@ impl<S: RowStorage> SparqlTable<S> {
 
     /// Column index of the main variable, if set.
     pub fn main_column(&self) -> Option<usize> {
-        let mv = self.main_variable.as_ref()?;
-        self.headers().iter().position(|header| header == mv)
+        let mv = self.main_variable.as_deref()?;
+        self.headers()
+            .iter()
+            .position(|header| header.as_str() == mv)
     }
 
     /// The column names; empty if none have been set.
@@ -217,7 +219,7 @@ impl<S: RowStorage> SparqlTableTrait for SparqlTable<S> {
         self.get(row_id)
     }
 
-    fn main_variable(&self) -> Option<&String> {
+    fn main_variable(&self) -> Option<&str> {
         self.main_variable()
     }
 
@@ -253,7 +255,7 @@ mod tests {
         assert_eq!(table.get_var_index("b"), Some(1));
         assert_eq!(table.get_var_index("MYVAR"), None);
         assert_eq!(table.main_column(), Some(1));
-        assert_eq!(table.main_variable(), Some(&"b".to_string()));
+        assert_eq!(table.main_variable(), Some("b"));
 
         table
             .push(vec![Some(SparqlValue::Literal("a".to_string()))])
