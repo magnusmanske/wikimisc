@@ -17,7 +17,7 @@ use tokio::runtime::Handle;
 /// Returns `None` if the blocking task did not finish — it panicked, or the
 /// runtime is shutting down. Callers turn that into their own error: it is a
 /// bug, never something the response data can cause.
-pub(crate) async fn run<T, F>(work: F) -> Option<T>
+pub async fn run<T, F>(work: F) -> Option<T>
 where
     T: Send + 'static,
     F: FnOnce() -> T + Send + 'static,

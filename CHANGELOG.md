@@ -4,9 +4,23 @@ All notable changes to this crate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.3.0] - Unreleased
+## [0.4.0] - Unreleased
 
 ### Added
+- `sandbox` feature: optional Landlock sandbox shared by tools. `Policy`
+  (read-only, read-write, TCP connect/bind ports; plain data testable on any
+  platform), `Policy::system()` for DNS/TLS/dynamic-loader/proc/cgroup paths
+  (plus `SSL_CERT_FILE`/`SSL_CERT_DIR`), `SandboxMode` (`off`, `best-effort`,
+  `require`; `FromStr` and `Deserialize`), `mode_from()`, `support()` /
+  `status()`, `apply()` (filesystem always, TCP ports from ABI 4, scopes from
+  ABI 6, UDP left unrestricted) and `enforce()`. On other platforms it is a
+  no-op reporting `NotEnforced`. Module docs cover ordering before the Tokio
+  runtime, pitfalls and migration from a local `sandbox.rs`.
+- `blocking` is public (`blocking::run`), so tools can move CPU-heavy work off
+  the async executor the same way wikimisc does.
+- `ReplicasBuilder::credentials()` takes already-read `toolforge::Credentials`
+  (toolforge 6.4) instead of a path or discovery, so a pool can be built after
+  the credentials file has been made unreadable.
 - Criterion benchmarks under `benches/` for the CPU-heavy paths: SPARQL
   JSON value parsing and table building, SPARQL TSV parsing, query rewrites,
   `ItemMerger::merge`, and `SiteMatrix` lookups. Dev-only; run by hand.

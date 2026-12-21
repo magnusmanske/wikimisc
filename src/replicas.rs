@@ -6,6 +6,7 @@
 
 use crate::toolforge::db::Cluster;
 use crate::toolforge::pool::WikiPool;
+use crate::toolforge::Credentials;
 use crate::wiki::Wiki;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -88,6 +89,7 @@ impl Replicas {
         ReplicasBuilder {
             cluster,
             my_cnf: None,
+            credentials: None,
             pool_max: POOL_MAX,
             connect_timeout: CONNECT_TIMEOUT,
             max_statement_time: MAX_STATEMENT_TIME,
@@ -138,19 +140,44 @@ impl Replicas {
 }
 
 /// How to build a [`Replicas`] pool.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ReplicasBuilder {
     cluster: Cluster,
     my_cnf: Option<PathBuf>,
+    credentials: Option<Credentials>,
     pool_max: usize,
     connect_timeout: Duration,
     max_statement_time: Duration,
+}
+
+impl std::fmt::Debug for ReplicasBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReplicasBuilder")
+            .field("cluster", &self.cluster)
+            .field("my_cnf", &self.my_cnf)
+            .field(
+                "credentials",
+                &self.credentials.as_ref().map(|_| "<redacted>"),
+            )
+            .field("pool_max", &self.pool_max)
+            .field("connect_timeout", &self.connect_timeout)
+            .field("max_statement_time", &self.max_statement_time)
+            .finish()
+    }
 }
 
 impl ReplicasBuilder {
     /// Read the credentials from this `replica.my.cnf` instead of discovering them.
     pub fn my_cnf_path(mut self, path: &Path) -> Self {
         self.my_cnf = Some(path.to_path_buf());
+        self
+    }
+
+    /// Use these already-read credentials instead of discovering them or
+    /// reading `my_cnf_path()`, which this takes precedence over. Building the
+    /// pool then touches neither files nor the environment.
+    pub fn credentials(mut self, credentials: Credentials) -> Self {
+        self.credentials = Some(credentials);
         self
     }
 
@@ -179,16 +206,22 @@ impl ReplicasBuilder {
             .pool_max(self.pool_max)
             .connect_timeout(self.connect_timeout)
             .max_statement_time(self.max_statement_time);
-        if let Some(path) = &self.my_cnf {
+        let has_credentials = self.credentials.is_some();
+        if let Some(credentials) = self.credentials {
+            builder = builder.credentials(credentials);
+        } else if let Some(path) = &self.my_cnf {
             builder = builder.my_cnf_path(path);
         }
-        let pool = builder.build().map_err(|source| match &self.my_cnf {
-            Some(path) => ReplicasError::CredentialsFile {
-                path: path.display().to_string(),
-                source,
-            },
-            None => ReplicasError::CredentialsDiscovery { source },
-        })?;
+        let pool = builder
+            .build()
+            .map_err(|source| match (&self.my_cnf, has_credentials) {
+                (_, true) => ReplicasError::Pool(source),
+                (Some(path), false) => ReplicasError::CredentialsFile {
+                    path: path.display().to_string(),
+                    source,
+                },
+                (None, false) => ReplicasError::CredentialsDiscovery { source },
+            })?;
         Ok(Replicas { pool })
     }
 }
@@ -463,6 +496,24 @@ pub fn display_title(title: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn credentials_need_not_stay_readable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("replica.my.cnf");
+        std::fs::write(&path, "[client]\nuser='u12345'\npassword='s3cret'\n").unwrap();
+        let credentials = crate::toolforge::Credentials::from_my_cnf(&path).unwrap();
+        assert_eq!(credentials.user(), "u12345");
+        std::fs::remove_dir_all(dir.path()).unwrap();
+        let replicas = Replicas::builder(Cluster::Web)
+            .my_cnf_path(&path)
+            .credentials(credentials)
+            .build()
+            .expect("cached credentials need no file");
+        let debug = format!("{:?}", replicas.pool());
+        assert!(debug.contains("u12345"), "{debug}");
+        assert!(!debug.contains("s3cret"), "{debug}");
+    }
 
     #[test]
     fn titles() {

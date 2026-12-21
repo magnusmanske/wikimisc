@@ -71,6 +71,7 @@ jobs:
           - process-stats
           - replicas
           - retry
+          - sandbox
           - seppuku
           - server
           - shutdown

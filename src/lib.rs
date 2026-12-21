@@ -25,7 +25,7 @@
 )]
 
 #[cfg(any(feature = "http", feature = "wikidata"))]
-mod blocking;
+pub mod blocking;
 #[cfg(feature = "cache")]
 pub mod cache;
 #[cfg(feature = "title")]
@@ -64,6 +64,8 @@ pub mod process_stats;
 pub mod replicas;
 #[cfg(feature = "retry")]
 pub mod retry;
+#[cfg(feature = "sandbox")]
+pub mod sandbox;
 #[cfg(feature = "seppuku")]
 pub mod seppuku;
 #[cfg(feature = "server")]

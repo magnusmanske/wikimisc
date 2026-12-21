@@ -19,6 +19,7 @@ wikimisc = { version = "0.3", default-features = false, features = ["item-merger
 | `lat-lon` | `lat_lon` | | `serde`, `thiserror` |
 | `seppuku` | `seppuku` | | `tokio` |
 | `process-stats` | `process_stats` | | |
+| `sandbox` | `sandbox` (optional Landlock filesystem/TCP policy, Linux; no-op elsewhere) | | `log`, `serde`, `thiserror` (`landlock` on Linux) |
 | `retry` | `retry` | | `tokio` |
 | `title` | `title`, `commons` | | `md5` |
 | `escape` | `escape` | | |
@@ -105,6 +106,12 @@ Code that several tools used to carry their own copy of:
 - **OAuth 1.0a** (`oauth1`): `Consumer`, `Token` and `OAuth` (all with
   redacted `Debug`), signed requests including multipart uploads, and
   encrypted cookie sessions.
+- **Sandbox** (`sandbox`): `Policy` (plain value, testable anywhere: read-only,
+  read-write, TCP connect/bind ports), `Policy::system()` for the DNS/TLS/proc
+  paths, kernel ABI probing (`support()`/`status()`), `apply()`, and
+  `enforce(mode, &policy)` for `off`/`best-effort`/`require`. Apply it before
+  building the Tokio runtime; see the module docs for the pitfalls, the log
+  line and migrating from a local `sandbox.rs`.
 - **Outbound HTTP safety** (`ssrf`): obtain untrusted clients through
   `Target::Untrusted` and fetch with `get_guarded`; IP literals in private,
   loopback, link-local or reserved ranges are refused before the request,
