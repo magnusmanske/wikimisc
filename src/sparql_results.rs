@@ -57,6 +57,7 @@ impl SparqlApiResult {
 
     /// Consumes the result, returning its `head` map and its bindings so a
     /// caller can move values out instead of cloning them.
+    #[cfg(feature = "sparql-table")]
     pub(crate) fn into_parts(self) -> (HashMap<String, Vec<String>>, SparqlResultRows) {
         (self.head, self.results.bindings)
     }
