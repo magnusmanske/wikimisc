@@ -69,7 +69,9 @@
 //!   server failure, that port must stay bindable. A URL parameter that can
 //!   select any outgoing port cannot be allowed by a TCP allowlist; restrict
 //!   it explicitly, and add configured ports (e.g. local SSH-tunnel ports or
-//!   telemetry endpoints) to the policy.
+//!   telemetry endpoints) to the policy. For tools that fetch arbitrary URLs,
+//!   set [`Policy::connect_tcp_unrestricted`] instead — note that gives up
+//!   outbound port filtering entirely.
 //! - **Scopes (ABI 6)** additionally stop connections to abstract Unix sockets
 //!   and signals to processes outside the sandbox; they are free and enabled
 //!   when the kernel supports them.
@@ -149,6 +151,10 @@ pub struct Policy {
     pub connect_tcp: BTreeSet<u16>,
     /// TCP ports the process may listen on.
     pub bind_tcp: BTreeSet<u16>,
+    /// When `true`, outgoing TCP is not restricted and `connect_tcp` is
+    /// ignored; `bind_tcp` still applies. For tools that fetch arbitrary URLs
+    /// whose ports cannot be listed at start-up.
+    pub connect_tcp_unrestricted: bool,
 }
 
 /// Paths every process needs read access to: shared objects, the CA bundle,
@@ -435,9 +441,11 @@ pub fn apply(policy: &Policy) -> Result<SandboxStatus, SandboxError> {
         .map_err(apply_error)?;
     if abi >= ABI::V4 {
         // Only the TCP rights; UDP stays unrestricted (DNS needs it).
-        ruleset = ruleset
-            .handle_access(AccessNet::ConnectTcp | AccessNet::BindTcp)
-            .map_err(apply_error)?;
+        let net: BitFlags<AccessNet> = match policy.connect_tcp_unrestricted {
+            true => AccessNet::BindTcp.into(),
+            false => AccessNet::ConnectTcp | AccessNet::BindTcp,
+        };
+        ruleset = ruleset.handle_access(net).map_err(apply_error)?;
     }
     if abi >= ABI::V6 {
         ruleset = ruleset
@@ -484,10 +492,12 @@ pub fn apply(policy: &Policy) -> Result<SandboxStatus, SandboxError> {
     }
 
     if abi >= ABI::V4 {
-        for port in &policy.connect_tcp {
-            ruleset = ruleset
-                .add_rule(NetPort::new(*port, AccessNet::ConnectTcp))
-                .map_err(apply_error)?;
+        if !policy.connect_tcp_unrestricted {
+            for port in &policy.connect_tcp {
+                ruleset = ruleset
+                    .add_rule(NetPort::new(*port, AccessNet::ConnectTcp))
+                    .map_err(apply_error)?;
+            }
         }
         for port in &policy.bind_tcp {
             ruleset = ruleset
@@ -610,6 +620,12 @@ mod tests {
         assert_eq!(policy.read_only, vec![file.canonicalize().unwrap()]);
         policy.add_read_write(&missing);
         assert!(policy.read_write.is_empty());
+    }
+
+    #[test]
+    fn system_policy_leaves_connect_tcp_unrestricted_false() {
+        assert!(!Policy::system().connect_tcp_unrestricted);
+        assert!(!Policy::default().connect_tcp_unrestricted);
     }
 
     #[test]

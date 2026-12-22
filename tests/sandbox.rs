@@ -15,6 +15,7 @@ use wikimisc::sandbox::{self, Policy, SandboxStatus};
 const CHILD_CASE_ENV: &str = "WIKIMISC_SANDBOX_TEST_CASE";
 const CHILD_DIR_ENV: &str = "WIKIMISC_SANDBOX_TEST_DIR";
 const CHILD_PORT_ENV: &str = "WIKIMISC_SANDBOX_TEST_PORT";
+const CHILD_BIND_PORT_ENV: &str = "WIKIMISC_SANDBOX_TEST_BIND_PORT";
 const CHILD_CASE: &str = "sandbox_child";
 
 fn temp_dir(name: &str) -> PathBuf {
@@ -24,18 +25,26 @@ fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
-fn run_child(dir: &Path, port: u16) -> Output {
+fn run_child(case: &str, dir: &Path, port: u16, bind_port: u16) -> Output {
     let exe = std::env::current_exe().expect("current test binary");
     Command::new(exe)
         .arg("--exact")
         .arg(CHILD_CASE)
         .arg("--nocapture")
-        .env(CHILD_CASE_ENV, "all")
+        .env(CHILD_CASE_ENV, case)
         .env(CHILD_DIR_ENV, dir)
         .env(CHILD_PORT_ENV, port.to_string())
+        .env(CHILD_BIND_PORT_ENV, bind_port.to_string())
         .env_remove("RUST_LOG")
         .output()
         .expect("run child test binary")
+}
+
+fn free_port() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+    let port = listener.local_addr().expect("listener address").port();
+    drop(listener);
+    port
 }
 
 fn assert_denied<T: std::fmt::Debug>(result: std::io::Result<T>) {
@@ -53,7 +62,7 @@ fn assert_denied<T: std::fmt::Debug>(result: std::io::Result<T>) {
 /// environment variable is not set.
 #[test]
 fn sandbox_child() {
-    let Ok(_case) = std::env::var(CHILD_CASE_ENV) else {
+    let Ok(case) = std::env::var(CHILD_CASE_ENV) else {
         return;
     };
     let dir = PathBuf::from(std::env::var_os(CHILD_DIR_ENV).expect("test directory"));
@@ -61,12 +70,21 @@ fn sandbox_child() {
         .expect("port")
         .parse()
         .expect("numeric port");
+    let bind_port: u16 = std::env::var(CHILD_BIND_PORT_ENV)
+        .expect("bind port")
+        .parse()
+        .expect("numeric bind port");
     let abi = sandbox::support().abi();
+    let unrestricted = case == "unrestricted";
     let mut policy = Policy::default();
     policy.add_read_only(dir.join("allowed.txt"));
     policy.add_read_write(dir.join("rw"));
     if abi >= 4 {
-        policy.connect_tcp.insert(port);
+        if unrestricted {
+            policy.connect_tcp_unrestricted = true;
+        } else {
+            policy.connect_tcp.insert(port);
+        }
     }
     let status = sandbox::apply(&policy).expect("apply sandbox");
     assert_ne!(
@@ -87,6 +105,12 @@ fn sandbox_child() {
         if abi >= 4 {
             let address = SocketAddr::from(([127, 0, 0, 1], port));
             TcpStream::connect_timeout(&address, Duration::from_secs(5)).expect("allowed connect");
+            if unrestricted {
+                assert_denied(TcpListener::bind(SocketAddr::from((
+                    [127, 0, 0, 1],
+                    bind_port,
+                ))));
+            }
         }
     });
     worker.join().expect("worker thread panicked");
@@ -100,7 +124,34 @@ fn test_sandbox_denies_reads_writes_and_connections() {
     std::fs::create_dir_all(dir.join("rw")).expect("create rw dir");
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
     let port = listener.local_addr().expect("listener address").port();
-    let output = run_child(&dir, port);
+    let output = run_child("all", &dir, port, free_port());
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        output.status.success(),
+        "child failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    drop(listener);
+}
+
+/// With `connect_tcp_unrestricted`, connecting to a port outside `connect_tcp`
+/// succeeds, while the bind filter still applies.
+#[test]
+fn test_connect_tcp_unrestricted_skips_connect_filter_but_keeps_bind_filter() {
+    let abi = sandbox::support().abi();
+    if abi < 4 {
+        eprintln!("skipping connect_tcp_unrestricted test: Landlock ABI {abi} has no TCP rules");
+        return;
+    }
+    let dir = temp_dir("sandbox_unrestricted");
+    std::fs::write(dir.join("allowed.txt"), "ok").expect("write allowed file");
+    std::fs::write(dir.join("config.json"), "{}").expect("write config file");
+    std::fs::create_dir_all(dir.join("rw")).expect("create rw dir");
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
+    let port = listener.local_addr().expect("listener address").port();
+    let bind_port = free_port();
+    let output = run_child("unrestricted", &dir, port, bind_port);
     let _ = std::fs::remove_dir_all(&dir);
     assert!(
         output.status.success(),
