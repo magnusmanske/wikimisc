@@ -240,49 +240,6 @@ impl<S: RowStorage> SparqlTableTrait for SparqlTable<S> {
 mod tests {
     use super::*;
 
-    /// Runs the same assertions against both backends so they cannot drift.
-    fn assert_table_behaviour<S: RowStorage>() {
-        let mut table = SparqlTable::<S>::new();
-        assert!(table.is_empty());
-        assert_eq!(table.len(), 0);
-        assert_eq!(table.get(0), None);
-        assert_eq!(table.get_row_col(0, 0), None);
-
-        table.set_headers(vec!["a".to_string(), "b".to_string()]);
-        table.set_main_variable(Some("b".to_string()));
-
-        assert_eq!(table.get_var_index("a"), Some(0));
-        assert_eq!(table.get_var_index("b"), Some(1));
-        assert_eq!(table.get_var_index("MYVAR"), None);
-        assert_eq!(table.main_column(), Some(1));
-        assert_eq!(table.main_variable(), Some("b"));
-
-        table
-            .push(vec![Some(SparqlValue::Literal("a".to_string()))])
-            .unwrap();
-        table
-            .push(vec![Some(SparqlValue::Literal("b".to_string()))])
-            .unwrap();
-        table
-            .push(vec![Some(SparqlValue::Literal("c".to_string()))])
-            .unwrap();
-        assert_eq!(table.len(), 3);
-        assert!(!table.is_empty());
-        assert_eq!(
-            table.get(0),
-            Some(vec![Some(SparqlValue::Literal("a".to_string()))])
-        );
-        assert_eq!(
-            table.get(2),
-            Some(vec![Some(SparqlValue::Literal("c".to_string()))])
-        );
-    }
-
-    #[test]
-    fn test_table_behaviour_vec_backend() {
-        assert_table_behaviour::<Vec<SparqlRow>>();
-    }
-
     #[test]
     fn test_get_var_index_case_insensitive() {
         let mut table = SparqlTableVec::new();

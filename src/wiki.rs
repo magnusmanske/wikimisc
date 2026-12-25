@@ -16,36 +16,38 @@ const LANGUAGE_PROJECTS: &[&str] = &[
     "wikivoyage",
 ];
 
-/// "Languages" that name a single wiki, whatever the project: name, host,
-/// database and project.
-const SPECIAL_WIKIS: &[(&str, &str, &str, &str)] = &[
-    (
-        "commons",
-        "commons.wikimedia.org",
-        "commonswiki",
-        "wikimedia",
-    ),
-    ("meta", "meta.wikimedia.org", "metawiki", "wikimedia"),
-    (
-        "species",
-        "species.wikimedia.org",
-        "specieswiki",
-        "wikimedia",
-    ),
-    (
-        "incubator",
-        "incubator.wikimedia.org",
-        "incubatorwiki",
-        "wikimedia",
-    ),
-    ("wikidata", "www.wikidata.org", "wikidatawiki", "wikidata"),
-    (
-        "mediawiki",
-        "www.mediawiki.org",
-        "mediawikiwiki",
-        "mediawiki",
-    ),
-];
+/// A special wiki: name, host, database and project family.
+type WikiEntry = (&'static str, &'static str, &'static str, &'static str);
+
+const COMMONS: WikiEntry = (
+    "commons",
+    "commons.wikimedia.org",
+    "commonswiki",
+    "wikimedia",
+);
+const META: WikiEntry = ("meta", "meta.wikimedia.org", "metawiki", "wikimedia");
+const SPECIES: WikiEntry = (
+    "species",
+    "species.wikimedia.org",
+    "specieswiki",
+    "wikimedia",
+);
+const INCUBATOR: WikiEntry = (
+    "incubator",
+    "incubator.wikimedia.org",
+    "incubatorwiki",
+    "wikimedia",
+);
+const WIKIDATA: WikiEntry = ("wikidata", "www.wikidata.org", "wikidatawiki", "wikidata");
+const MEDIAWIKI: WikiEntry = (
+    "mediawiki",
+    "www.mediawiki.org",
+    "mediawikiwiki",
+    "mediawiki",
+);
+
+/// "Languages" that name a single wiki, whatever the project.
+const SPECIAL_WIKIS: &[WikiEntry] = &[COMMONS, META, SPECIES, INCUBATOR, WIKIDATA, MEDIAWIKI];
 
 /// A Wikimedia wiki: its host, replica database name and project family.
 ///
@@ -80,7 +82,7 @@ impl Wiki {
             .iter()
             .find(|(name, ..)| *name == language || *name == project);
         match special {
-            Some((name, ..)) => Ok(Self::special(name)),
+            Some(entry) => Ok(Self::from_entry(entry)),
             None if LANGUAGE_PROJECTS.contains(&project.as_str())
                 && is_language_code(&language) =>
             {
@@ -121,8 +123,8 @@ impl Wiki {
     /// From a database name: `enwiki`, `dewikisource`, `commonswiki`, …
     pub fn from_dbname(dbname: &str) -> Result<Self, UnknownWiki> {
         let dbname = dbname.trim().trim_end_matches("_p");
-        if let Some((name, ..)) = SPECIAL_WIKIS.iter().find(|(.., db)| *db == dbname) {
-            return Ok(Self::special(name));
+        if let Some(entry) = SPECIAL_WIKIS.iter().find(|(.., db)| *db == dbname) {
+            return Ok(Self::from_entry(entry));
         }
         let unknown = || UnknownWiki {
             language: dbname.to_string(),
@@ -137,12 +139,8 @@ impl Wiki {
         Self::new(&language.replace('_', "-"), project)
     }
 
-    fn special(name: &str) -> Self {
-        let (_, host, dbname, project) = SPECIAL_WIKIS
-            .iter()
-            .find(|(n, ..)| *n == name)
-            .copied()
-            .unwrap_or(SPECIAL_WIKIS[0]);
+    fn from_entry(entry: &WikiEntry) -> Self {
+        let (_, host, dbname, project) = *entry;
         Self {
             host: host.to_string(),
             dbname: dbname.to_string(),
@@ -152,12 +150,12 @@ impl Wiki {
 
     /// The Wikimedia Commons wiki, `commons.wikimedia.org`.
     pub fn commons() -> Self {
-        Self::special("commons")
+        Self::from_entry(&COMMONS)
     }
 
     /// The Wikidata wiki, `www.wikidata.org`.
     pub fn wikidata() -> Self {
-        Self::special("wikidata")
+        Self::from_entry(&WIKIDATA)
     }
 
     /// The host name, e.g. `en.wikipedia.org` (no scheme or path).

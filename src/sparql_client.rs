@@ -517,16 +517,19 @@ async fn read_capped(
 }
 
 /// The start of an error response's body, for its explanation. The status
-/// already says the request failed; an unreadable body only costs the
-/// explanation, so it is not an error of its own.
+/// already says the request failed; when the body cannot be read at all, the
+/// returned note becomes the explanation instead of being dropped.
 async fn read_error_body(response: Response) -> String {
     let mut body = Vec::new();
-    let _ = read_capped(response, ERROR_BODY_BYTES, |chunk| {
+    match read_capped(response, ERROR_BODY_BYTES, |chunk| {
         body.extend_from_slice(chunk);
         Ok(())
     })
-    .await;
-    String::from_utf8_lossy(&body).into_owned()
+    .await
+    {
+        Ok(_) => String::from_utf8_lossy(&body).into_owned(),
+        Err(error) => format!("(could not read the error body: {error})"),
+    }
 }
 
 /// Parses a JSON response body.

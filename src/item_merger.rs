@@ -230,9 +230,7 @@ impl ItemMerger {
     }
 
     fn merge_qualifiers(new_qualifiers: &[Snak], existing_qualifiers: &[Snak]) -> Vec<Snak> {
-        // Start with existing qualifiers
         let mut qualifier_snaks = existing_qualifiers.to_owned();
-        // Add new qualifiers, if they do not exist yet
         for qualifier in new_qualifiers {
             if !existing_qualifiers
                 .iter()
@@ -241,7 +239,6 @@ impl ItemMerger {
                 qualifier_snaks.push(qualifier.to_owned());
             }
         }
-        // Return merged qualifiers
         qualifier_snaks
     }
 
@@ -398,8 +395,8 @@ impl ItemMerger {
         }
         let mut q1: Vec<_> = q1.iter().map(|s| (Self::snak_sort_key(s), s)).collect();
         let mut q2: Vec<_> = q2.iter().map(|s| (Self::snak_sort_key(s), s)).collect();
-        q1.sort_by(|a, b| Self::compare_snak_keys(&a.0, &b.0));
-        q2.sort_by(|a, b| Self::compare_snak_keys(&a.0, &b.0));
+        q1.sort_by(|a, b| a.0.cmp(&b.0));
+        q2.sort_by(|a, b| a.0.cmp(&b.0));
         !q1.iter()
             .zip(q2.iter())
             .any(|((_, snak1), (_, snak2))| !Self::is_snak_identical(snak1, snak2))
@@ -446,23 +443,19 @@ impl ItemMerger {
 
     /// Ordering key for a snak: property, then snak type (separating
     /// `novalue` from `somevalue`, which have the same absent data value; see
-    /// `is_snak_identical`), then the serialised data value for a stable,
-    /// deterministic order.
+    /// `is_snak_identical`), then the data value's debug form for a stable,
+    /// deterministic order that cannot fail to produce a key.
     fn snak_sort_key(snak: &Snak) -> (&str, &str, String) {
         (
             snak.property(),
             snak.snak_type().string_mapping(),
-            serde_json::to_string(snak.data_value()).unwrap_or_default(),
+            format!("{:?}", snak.data_value()),
         )
-    }
-
-    fn compare_snak_keys(a: &(&str, &str, String), b: &(&str, &str, String)) -> Ordering {
-        a.cmp(b)
     }
 
     #[cfg(test)]
     fn compare_snak(snak1: &Snak, snak2: &Snak) -> Ordering {
-        Self::compare_snak_keys(&Self::snak_sort_key(snak1), &Self::snak_sort_key(snak2))
+        Self::snak_sort_key(snak1).cmp(&Self::snak_sort_key(snak2))
     }
 
     /// Adds the labels of `other` the item can take to it and to `diff`, and
@@ -1062,35 +1055,12 @@ mod tests {
 
     // ── check_new_claim_for_dates ──────────────────────────────────────────
 
-    fn make_date_claim(prop: &str, time: &str, precision: u64) -> Statement {
-        Statement::new_normal(
-            Snak::new(
-                SnakDataType::Time,
-                prop,
-                SnakType::Value,
-                Some(DataValue::new(
-                    DataValueType::Time,
-                    Value::Time(TimeValue::new(
-                        0,
-                        0,
-                        "http://www.wikidata.org/entity/Q1985727",
-                        precision,
-                        time,
-                        0,
-                    )),
-                )),
-            ),
-            vec![],
-            vec![],
-        )
-    }
-
     #[test]
     fn test_check_new_claim_for_dates_non_date_prop_unchanged() {
         let base = ItemEntity::new_empty();
         let im = ItemMerger::new(base);
 
-        let mut claim = make_date_claim("P31", "+1900-00-00T00:00:00Z", 9);
+        let mut claim = time_statement("P31", "+1900-00-00T00:00:00Z", 9);
         im.check_new_claim_for_dates(&mut claim);
         // P31 is not P569/P570, rank must remain Normal
         assert_eq!(*claim.rank(), StatementRank::Normal);
@@ -1101,10 +1071,10 @@ mod tests {
         // Base already has P569 at precision 11 (day). A new P569 at precision 9 (year)
         // must be marked deprecated.
         let mut base = ItemEntity::new_empty();
-        base.add_claim(make_date_claim("P569", "+1900-05-10T00:00:00Z", 11));
+        base.add_claim(time_statement("P569", "+1900-05-10T00:00:00Z", 11));
 
         let im = ItemMerger::new(base);
-        let mut new_claim = make_date_claim("P569", "+1900-00-00T00:00:00Z", 9);
+        let mut new_claim = time_statement("P569", "+1900-00-00T00:00:00Z", 9);
         im.check_new_claim_for_dates(&mut new_claim);
         assert_eq!(*new_claim.rank(), StatementRank::Deprecated);
     }
@@ -1113,10 +1083,10 @@ mod tests {
     fn test_check_new_claim_for_dates_higher_precision_not_deprecated() {
         // Base has P570 at precision 9, new one at precision 11 — keep Normal.
         let mut base = ItemEntity::new_empty();
-        base.add_claim(make_date_claim("P570", "+1900-00-00T00:00:00Z", 9));
+        base.add_claim(time_statement("P570", "+1900-00-00T00:00:00Z", 9));
 
         let im = ItemMerger::new(base);
-        let mut new_claim = make_date_claim("P570", "+1900-05-10T00:00:00Z", 11);
+        let mut new_claim = time_statement("P570", "+1900-05-10T00:00:00Z", 11);
         im.check_new_claim_for_dates(&mut new_claim);
         assert_eq!(*new_claim.rank(), StatementRank::Normal);
     }
@@ -1124,10 +1094,10 @@ mod tests {
     #[test]
     fn test_check_new_claim_for_dates_equal_precision_not_deprecated() {
         let mut base = ItemEntity::new_empty();
-        base.add_claim(make_date_claim("P569", "+1900-00-00T00:00:00Z", 9));
+        base.add_claim(time_statement("P569", "+1900-00-00T00:00:00Z", 9));
 
         let im = ItemMerger::new(base);
-        let mut new_claim = make_date_claim("P569", "+1901-00-00T00:00:00Z", 9);
+        let mut new_claim = time_statement("P569", "+1901-00-00T00:00:00Z", 9);
         im.check_new_claim_for_dates(&mut new_claim);
         assert_eq!(*new_claim.rank(), StatementRank::Normal);
     }
@@ -1137,7 +1107,7 @@ mod tests {
         // No existing P569 → precision comparison gives 0 → new claim is never deprecated.
         let base = ItemEntity::new_empty();
         let im = ItemMerger::new(base);
-        let mut new_claim = make_date_claim("P569", "+1900-00-00T00:00:00Z", 9);
+        let mut new_claim = time_statement("P569", "+1900-00-00T00:00:00Z", 9);
         im.check_new_claim_for_dates(&mut new_claim);
         assert_eq!(*new_claim.rank(), StatementRank::Normal);
     }

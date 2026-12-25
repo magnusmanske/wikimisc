@@ -237,9 +237,9 @@ impl Wikidata {
             let qualifiers: Vec<String> = statement
                 .qualifiers()
                 .iter()
-                .filter_map(|snak| {
+                .flat_map(|snak| {
                     let v = Self::snak2qs(snak)?;
-                    Some(vec![snak.property().to_string(), v])
+                    Some([snak.property().to_string(), v])
                 })
                 .flatten()
                 .collect();
@@ -251,15 +251,15 @@ impl Wikidata {
                     let mut parts: Vec<String> = r
                         .snaks()
                         .iter()
-                        .filter_map(|snak| {
+                        .flat_map(|snak| {
                             let v = Self::snak2qs(snak)?;
                             let p = snak.property().replace('P', "S");
-                            Some(vec![p, v])
+                            Some([p, v])
                         })
                         .flatten()
                         .collect();
-                    if !parts.is_empty() {
-                        parts[0] = format!("!{}", parts[0]); // Start new reference section
+                    if let Some(first) = parts.first_mut() {
+                        *first = format!("!{first}"); // Start new reference section
                     }
                     parts
                 })
@@ -627,13 +627,6 @@ fn normalized_page_title(title: &str) -> String {
     chars.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(chars).collect()
     })
-}
-
-/// Whether two titles name the same page on a wiki with first-letter case
-/// insensitivity.
-#[cfg(test)]
-fn same_page_title(a: &str, b: &str) -> bool {
-    normalized_page_title(a) == normalized_page_title(b)
 }
 
 /// The answer to [`Wikidata::search`].
@@ -1580,10 +1573,16 @@ mod tests {
     }
 
     #[test]
-    fn test_same_page_title() {
-        assert!(same_page_title("Douglas Adams", "douglas_Adams"));
-        assert!(!same_page_title("Douglas Adams", "Douglas adams"));
-        assert!(same_page_title("", ""));
+    fn test_normalized_page_title() {
+        assert_eq!(
+            normalized_page_title("Douglas Adams"),
+            normalized_page_title("douglas_Adams")
+        );
+        assert_ne!(
+            normalized_page_title("Douglas Adams"),
+            normalized_page_title("Douglas adams")
+        );
+        assert_eq!(normalized_page_title(""), "");
     }
 
     #[tokio::test]

@@ -156,7 +156,8 @@ pub enum HttpError {
         url: String,
         /// Wait the server asked for via `Retry-After`, if any.
         retry_after: Option<Duration>,
-        /// Up to 200 characters from the start of the response body.
+        /// Up to 200 characters from the start of the response body, or a
+        /// short note if the body could not be read.
         body: String,
     },
 
@@ -370,12 +371,12 @@ pub async fn send(request: RequestBuilder) -> Result<Response, HttpError> {
     }
     let url = response.url().to_string();
     let retry_after = retry_after(response.headers());
-    let body = read_body_capped(response, ERROR_BODY_BYTES)
-        .await
-        .map(|body| snippet(&String::from_utf8_lossy(&body), ERROR_SNIPPET_CHARS))
-        // The status already says the request failed; an unreadable body
-        // only costs the explanation.
-        .unwrap_or_default();
+    let body = match read_body_capped(response, ERROR_BODY_BYTES).await {
+        Ok(body) => snippet(&String::from_utf8_lossy(&body), ERROR_SNIPPET_CHARS),
+        // The status already says the request failed; keep the reason the
+        // explanation is missing rather than dropping it silently.
+        Err(error) => format!("(could not read the response body: {error})"),
+    };
     Err(HttpError::Status {
         status: status.as_u16(),
         url,

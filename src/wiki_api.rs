@@ -85,23 +85,16 @@ impl Retryable for WikiApiError {
     }
 }
 
-/// A GET request to the action API; `format=json&formatversion=2` is added.
-pub async fn api(
-    http: &reqwest::Client,
-    wiki: &Wiki,
-    params: &[(&str, &str)],
-) -> Result<Value, WikiApiError> {
+/// Sends an Action API request and reads its JSON answer, with errors
+/// attributed to `wiki`.
+async fn send_json(wiki: &Wiki, request: reqwest::RequestBuilder) -> Result<Value, WikiApiError> {
     let name = wiki.to_string();
-    let response = crate::http::send(
-        http.get(wiki.api_url())
-            .query(params)
-            .query(&[("format", "json"), ("formatversion", "2")]),
-    )
-    .await
-    .map_err(|source| WikiApiError::Request {
-        wiki: name.clone(),
-        source,
-    })?;
+    let response = crate::http::send(request)
+        .await
+        .map_err(|source| WikiApiError::Request {
+            wiki: name.clone(),
+            source,
+        })?;
     response
         .json()
         .await
@@ -111,30 +104,30 @@ pub async fn api(
         })
 }
 
+/// A GET request to the action API; `format=json&formatversion=2` is added.
+pub async fn api(
+    http: &reqwest::Client,
+    wiki: &Wiki,
+    params: &[(&str, &str)],
+) -> Result<Value, WikiApiError> {
+    let request = http
+        .get(wiki.api_url())
+        .query(params)
+        .query(&[("format", "json"), ("formatversion", "2")]);
+    send_json(wiki, request).await
+}
+
 /// As [`api`], but POSTed: for parameters too long for a URL.
 pub async fn api_post(
     http: &reqwest::Client,
     wiki: &Wiki,
     params: &[(&str, &str)],
 ) -> Result<Value, WikiApiError> {
-    let name = wiki.to_string();
-    let response = crate::http::send(
-        http.post(wiki.api_url())
-            .query(&[("format", "json"), ("formatversion", "2")])
-            .form(params),
-    )
-    .await
-    .map_err(|source| WikiApiError::Request {
-        wiki: name.clone(),
-        source,
-    })?;
-    response
-        .json()
-        .await
-        .map_err(|source| WikiApiError::Response {
-            wiki: name,
-            source: source.into(),
-        })
+    let request = http
+        .post(wiki.api_url())
+        .query(&[("format", "json"), ("formatversion", "2")])
+        .form(params);
+    send_json(wiki, request).await
 }
 
 /// As [`api`], but asks again, after a while, when the wiki says there are

@@ -536,8 +536,11 @@ impl EntityId {
     /// sense, the entity itself otherwise.
     pub const fn page_entity(self) -> Self {
         match self {
-            Self::Item(_) | Self::Property(_) | Self::Lexeme(_) | Self::MediaInfo(_) => self,
-            Self::EntitySchema(_) => self,
+            Self::Item(_)
+            | Self::Property(_)
+            | Self::Lexeme(_)
+            | Self::MediaInfo(_)
+            | Self::EntitySchema(_) => self,
             Self::Form(id) => Self::Lexeme(id.lexeme()),
             Self::Sense(id) => Self::Lexeme(id.lexeme()),
         }

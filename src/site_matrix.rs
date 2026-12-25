@@ -127,54 +127,9 @@ impl SiteMatrix {
             .collect()
     }
 
-    /// Get the URL for a wiki from a site matrix entry
-    #[cfg(test)]
-    fn get_url_for_wiki_from_site(&self, wiki: &str, site: &Value) -> Option<String> {
-        self.get_value_from_site_matrix_entry(wiki, site, "dbname", "url")
-    }
-
-    /// Get the value for a key from a site matrix entry
-    #[cfg(test)]
-    fn get_value_from_site_matrix_entry(
-        &self,
-        value: &str,
-        site: &Value,
-        key_match: &str,
-        key_return: &str,
-    ) -> Option<String> {
-        // Skip closed or private sites
-        if site["closed"].as_str().is_some() || site["private"].as_str().is_some() {
-            return None;
-        }
-
-        site[key_match]
-            .as_str()
-            .filter(|&site_value| {
-                // Normalize underscores and hyphens for comparison: the SiteMatrix API stores
-                // some dbnames with underscores where the wiki name uses hyphens, e.g.
-                // "zh_classicalwiki" (API) vs "zh-classicalwiki" (caller), so we treat them
-                // as equivalent. This does not affect URL-based lookups since URLs use hyphens
-                // consistently.
-                site_value.replace('_', "-") == value.replace('_', "-")
-            })
-            .and_then(|_| site[key_return].as_str().map(String::from))
-    }
-
-    /// Normalize a wiki name by stripping a spurious trailing "wiki" suffix that is sometimes
-    /// appended to project names that already contain "wiki" in them.
-    ///
-    /// For example, PetScan and users sometimes specify `enwiktionarywiki` instead of the
-    /// correct MediaWiki dbname `enwiktionary`. This function detects those cases and strips
-    /// the extra "wiki" suffix, converting e.g.:
-    /// - `enwiktionarywiki`  → `enwiktionary`
-    /// - `enwikibookswiki`   → `enwikibooks`
-    /// - `enwikiquotewiki`   → `enwikiquote`
-    /// - `enwikinewswiki`    → `enwikinews`
-    /// - `enwikisourcewiki`  → `enwikisource`
-    /// - `enwikiversitywiki` → `enwikiversity`
-    /// - `enwikivoyagewiki`  → `enwikivoyage`
-    ///
-    /// Names that are already correct (e.g. `enwiki`, `enwiktionary`) are returned unchanged.
+    /// Strips a spurious trailing `wiki` from a project name that already ends
+    /// in `wiki`, as users sometimes pass (`enwiktionarywiki` → `enwiktionary`).
+    /// Names that are already correct are returned unchanged.
     fn normalize_wiki_name(wiki: &str) -> Cow<'_, str> {
         const SUFFIXES_WITH_EXTRA_WIKI: &[&str] = &[
             "wiktionarywiki",
@@ -185,17 +140,14 @@ impl SiteMatrix {
             "wikiversitywiki",
             "wikivoyagewiki",
         ];
-        for suffix in SUFFIXES_WITH_EXTRA_WIKI {
-            // Every suffix above ends in "wiki"; strip that trailing occurrence.
-            // `strip_suffix` cannot panic, whereas slicing at `wiki.len() - 4`
-            // would underflow on a short name and could land mid-character.
-            if wiki.ends_with(suffix) {
-                if let Some(stripped) = wiki.strip_suffix("wiki") {
-                    return Cow::Owned(stripped.to_string());
-                }
+        let has_extra_wiki = SUFFIXES_WITH_EXTRA_WIKI
+            .iter()
+            .any(|suffix| wiki.ends_with(suffix));
+        if has_extra_wiki {
+            if let Some(stripped) = wiki.strip_suffix("wiki") {
+                return Cow::Owned(stripped.to_string());
             }
         }
-        // Common case: nothing to strip — borrow the original string without allocating.
         Cow::Borrowed(wiki)
     }
 
@@ -214,17 +166,22 @@ impl SiteMatrix {
             _ => {}
         }
 
-        if self.site_matrix["sitematrix"].as_object().is_none() {
-            return Err(SiteMatrixError::NotAnObject);
-        }
         let keys = wiki.replace('_', "-");
-        let maps = self
-            .lookup
-            .get_or_init(|| LookupMaps::from_site_matrix(&self.site_matrix));
+        let maps = self.lookup().ok_or(SiteMatrixError::NotAnObject)?;
         maps.url_by_wiki
             .get(&keys)
             .cloned()
             .ok_or_else(|| SiteMatrixError::UnknownWiki(wiki.to_string()))
+    }
+
+    /// The lookup maps, built on first use; `None` if the matrix has no
+    /// `sitematrix` object.
+    fn lookup(&self) -> Option<&LookupMaps> {
+        self.site_matrix["sitematrix"].as_object()?;
+        Some(
+            self.lookup
+                .get_or_init(|| LookupMaps::from_site_matrix(&self.site_matrix)),
+        )
     }
 
     /// Whether the language has a right-to-left writing direction in the site
@@ -244,12 +201,8 @@ impl SiteMatrix {
     /// The wiki ID (e.g. `enwiki`) whose server URL matches `url`, normalizing
     /// `_` to `-`.
     pub fn get_wiki_for_server_url(&self, url: &str) -> Option<String> {
-        self.site_matrix["sitematrix"].as_object()?;
         let key = url.replace('_', "-");
-        let maps = self
-            .lookup
-            .get_or_init(|| LookupMaps::from_site_matrix(&self.site_matrix));
-        maps.wiki_by_url.get(&key).cloned()
+        self.lookup()?.wiki_by_url.get(&key).cloned()
     }
 
     /// The Action API URL of a wiki: `https://en.wikipedia.org/w/api.php`.
@@ -350,90 +303,27 @@ mod tests {
     // -----------------------------------------------------------------------
 
     #[test]
-    fn test_normalize_wiki_name_wiktionary() {
-        assert_eq!(
-            SiteMatrix::normalize_wiki_name("enwiktionarywiki"),
-            "enwiktionary"
-        );
-        assert_eq!(
-            SiteMatrix::normalize_wiki_name("dewiktionarywiki"),
-            "dewiktionary"
-        );
-        assert_eq!(
-            SiteMatrix::normalize_wiki_name("frwiktionarywiki"),
-            "frwiktionary"
-        );
-    }
-
-    #[test]
-    fn test_normalize_wiki_name_wikibooks() {
-        assert_eq!(
-            SiteMatrix::normalize_wiki_name("enwikibookswiki"),
-            "enwikibooks"
-        );
-    }
-
-    #[test]
-    fn test_normalize_wiki_name_wikiquote() {
-        assert_eq!(
-            SiteMatrix::normalize_wiki_name("enwikiquotewiki"),
-            "enwikiquote"
-        );
-    }
-
-    #[test]
-    fn test_normalize_wiki_name_wikinews() {
-        assert_eq!(
-            SiteMatrix::normalize_wiki_name("enwikinewswiki"),
-            "enwikinews"
-        );
-    }
-
-    #[test]
-    fn test_normalize_wiki_name_wikisource() {
-        assert_eq!(
-            SiteMatrix::normalize_wiki_name("enwikisourcewiki"),
-            "enwikisource"
-        );
-    }
-
-    #[test]
-    fn test_normalize_wiki_name_wikiversity() {
-        assert_eq!(
-            SiteMatrix::normalize_wiki_name("enwikiversitywiki"),
-            "enwikiversity"
-        );
-    }
-
-    #[test]
-    fn test_normalize_wiki_name_wikivoyage() {
-        assert_eq!(
-            SiteMatrix::normalize_wiki_name("enwikivoyagewiki"),
-            "enwikivoyage"
-        );
-    }
-
-    #[test]
-    fn test_normalize_wiki_name_unchanged() {
-        // Names that are already correct must pass through untouched
-        assert_eq!(SiteMatrix::normalize_wiki_name("enwiki"), "enwiki");
-        assert_eq!(
-            SiteMatrix::normalize_wiki_name("enwiktionary"),
-            "enwiktionary"
-        );
-        assert_eq!(
-            SiteMatrix::normalize_wiki_name("enwikibooks"),
-            "enwikibooks"
-        );
-        assert_eq!(
-            SiteMatrix::normalize_wiki_name("wikidatawiki"),
-            "wikidatawiki"
-        );
-        assert_eq!(SiteMatrix::normalize_wiki_name("metawiki"), "metawiki");
-        assert_eq!(
-            SiteMatrix::normalize_wiki_name("commonswiki"),
-            "commonswiki"
-        );
+    fn test_normalize_wiki_name() {
+        for (given, expected) in [
+            ("enwiktionarywiki", "enwiktionary"),
+            ("dewiktionarywiki", "dewiktionary"),
+            ("frwiktionarywiki", "frwiktionary"),
+            ("enwikibookswiki", "enwikibooks"),
+            ("enwikiquotewiki", "enwikiquote"),
+            ("enwikinewswiki", "enwikinews"),
+            ("enwikisourcewiki", "enwikisource"),
+            ("enwikiversitywiki", "enwikiversity"),
+            ("enwikivoyagewiki", "enwikivoyage"),
+            // Names that are already correct pass through untouched.
+            ("enwiki", "enwiki"),
+            ("enwiktionary", "enwiktionary"),
+            ("enwikibooks", "enwikibooks"),
+            ("wikidatawiki", "wikidatawiki"),
+            ("metawiki", "metawiki"),
+            ("commonswiki", "commonswiki"),
+        ] {
+            assert_eq!(SiteMatrix::normalize_wiki_name(given), expected);
+        }
     }
 
     #[test]
@@ -714,36 +604,40 @@ mod tests {
     }
 
     #[test]
-    fn test_get_value_from_site_matrix_entry() {
-        let site = serde_json::json!({
-            "dbname": "wikidatawiki",
-            "url": "https://www.wikidata.org",
-            "closed": false,
-            "private": false
-        });
-        let site_matrix = SiteMatrix {
-            site_matrix: serde_json::json!({}),
-            ..Default::default()
-        };
-        let url =
-            site_matrix.get_value_from_site_matrix_entry("wikidatawiki", &site, "dbname", "url");
-        assert_eq!(url, Some("https://www.wikidata.org".to_string()));
-    }
-
-    #[test]
-    fn test_get_url_for_wiki_from_site() {
-        let site = serde_json::json!({
-            "dbname": "wikidatawiki",
-            "url": "https://www.wikidata.org",
-            "closed": false,
-            "private": false
-        });
-        let site_matrix = SiteMatrix {
-            site_matrix: serde_json::json!({}),
-            ..Default::default()
-        };
-        let url = site_matrix.get_url_for_wiki_from_site("wikidatawiki", &site);
-        assert_eq!(url, Some("https://www.wikidata.org".to_string()));
+    fn closed_and_private_sites_are_skipped_in_both_directions() {
+        let site_matrix = SiteMatrix::from_value(
+            serde_json::json!({
+                "sitematrix": {
+                    "0": {
+                        "code": "en",
+                        "site": [
+                            {"url": "https://closed.example", "dbname": "closedwiki", "closed": "true"},
+                            {"url": "https://private.example", "dbname": "privatewiki", "private": "true"},
+                            {"url": "https://open.example", "dbname": "openwiki"}
+                        ]
+                    }
+                }
+            }),
+            None,
+        );
+        assert!(site_matrix.get_server_url_for_wiki("closedwiki").is_err());
+        assert!(site_matrix.get_server_url_for_wiki("privatewiki").is_err());
+        assert_eq!(
+            site_matrix.get_server_url_for_wiki("openwiki").unwrap(),
+            "https://open.example"
+        );
+        assert_eq!(
+            site_matrix.get_wiki_for_server_url("https://closed.example"),
+            None
+        );
+        assert_eq!(
+            site_matrix.get_wiki_for_server_url("https://private.example"),
+            None
+        );
+        assert_eq!(
+            site_matrix.get_wiki_for_server_url("https://open.example"),
+            Some("openwiki".to_string())
+        );
     }
 
     #[tokio::test]
@@ -989,7 +883,7 @@ mod tests {
     #[test]
     fn test_get_wiki_for_server_url_skips_closed_sites() {
         // A site flagged "closed" must be skipped during the reverse lookup,
-        // matching the behaviour of get_value_from_site_matrix_entry.
+        // matching the forward lookup.
         let site_matrix = SiteMatrix {
             site_matrix: serde_json::json!({
                 "sitematrix": {

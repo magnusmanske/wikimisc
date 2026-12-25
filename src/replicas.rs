@@ -459,11 +459,7 @@ pub fn placeholders(n: usize) -> String {
 
 /// A title as the database has it: underscores for spaces, first letter upper case.
 pub fn db_title(title: &str) -> String {
-    let title = title.trim().replace(' ', "_");
-    let mut chars = title.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(chars).collect()
-    })
+    crate::wiki::upper_first(&title.trim().replace(' ', "_"))
 }
 
 /// A database timestamp (`20240102030405`) as `2024-01-02 03:04:05`.

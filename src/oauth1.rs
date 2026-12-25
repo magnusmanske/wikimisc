@@ -269,26 +269,17 @@ impl OAuth {
             .collect();
         post.push(("format".to_string(), "json".to_string()));
         let header = self.authorization("POST", api_url, &post, token)?;
-        let response = self
+        let request = self
             .http
             .post(api_url)
-            .header(reqwest::header::USER_AGENT, &self.consumer.agent)
             .header(reqwest::header::AUTHORIZATION, header)
-            .form(&post)
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(|source| OAuthError::Request {
-                operation: "OAuth API request failed",
-                source,
-            })?;
-        response
-            .json()
-            .await
-            .map_err(|source| OAuthError::Response {
-                operation: "OAuth API answer is not JSON",
-                source,
-            })
+            .form(&post);
+        self.send_json(
+            request,
+            "OAuth API request failed",
+            "OAuth API answer is not JSON",
+        )
+        .await
     }
 
     /// A file upload (multipart POST) to a wiki's action API. As in the old
@@ -308,24 +299,40 @@ impl OAuth {
             })
             .text("format", "json")
             .part("file", file);
-        let response = self
+        let request = self
             .http
             .post(api_url)
-            .header(reqwest::header::USER_AGENT, &self.consumer.agent)
             .header(reqwest::header::AUTHORIZATION, header)
-            .multipart(form)
+            .multipart(form);
+        self.send_json(
+            request,
+            "upload request failed",
+            "upload answer is not JSON",
+        )
+        .await
+    }
+
+    /// Sends a signed POST and reads its JSON answer.
+    async fn send_json(
+        &self,
+        request: reqwest::RequestBuilder,
+        request_error: &'static str,
+        response_error: &'static str,
+    ) -> Result<Value, OAuthError> {
+        let response = request
+            .header(reqwest::header::USER_AGENT, &self.consumer.agent)
             .send()
             .await
             .and_then(reqwest::Response::error_for_status)
             .map_err(|source| OAuthError::Request {
-                operation: "upload request failed",
+                operation: request_error,
                 source,
             })?;
         response
             .json()
             .await
             .map_err(|source| OAuthError::Response {
-                operation: "upload answer is not JSON",
+                operation: response_error,
                 source,
             })
     }
@@ -437,7 +444,10 @@ fn sign(
         url: url.to_string(),
         message: e.to_string(),
     })?;
-    let host = parsed.host_str().unwrap_or_default();
+    let host = parsed.host_str().ok_or_else(|| OAuthError::InvalidUrl {
+        url: url.to_string(),
+        message: "URL has no host".to_string(),
+    })?;
     let base = match parsed.port() {
         Some(port) => format!("{}://{host}:{port}{}", parsed.scheme(), parsed.path()),
         None => format!("{}://{host}{}", parsed.scheme(), parsed.path()),
@@ -525,8 +535,10 @@ impl Session {
         serde_json::from_str(jar.get(name)?.value()).ok()
     }
 
+    #[allow(clippy::expect_used)] // A token is two strings; serialising it to JSON cannot fail.
     fn cookie(&self, name: String, token: &Token, max_age: time::Duration) -> Cookie<'static> {
-        Cookie::build((name, serde_json::to_string(token).unwrap_or_default()))
+        let value = serde_json::to_string(token).expect("a token serialises to JSON");
+        Cookie::build((name, value))
             .path(self.path)
             .http_only(true)
             .secure(true)
@@ -637,6 +649,14 @@ mod tests {
             sign("GET", url, &[], "consumer&secret", "token secret").unwrap(),
             "5RmCvDDm38ICZHopQnMZofOAuIA="
         );
+    }
+
+    #[test]
+    fn sign_rejects_a_url_without_a_host() {
+        assert!(matches!(
+            sign("GET", "mailto:someone@example.org", &[], "ck", "ts"),
+            Err(OAuthError::InvalidUrl { .. })
+        ));
     }
 
     #[test]

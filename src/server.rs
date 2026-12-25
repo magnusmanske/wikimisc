@@ -31,6 +31,22 @@ pub mod jsonp;
 
 pub use crate::shutdown::{shutdown_signal, ShutdownSignal};
 
+use axum::extract::Request;
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::routing::{any, MethodRouter};
+use axum::Router;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+use tokio::net::TcpListener;
+use tower_http::catch_panic::CatchPanicLayer;
+use tower_http::compression::CompressionLayer;
+use tower_http::cors::{AllowOrigin, CorsLayer};
+use tower_http::timeout::TimeoutLayer;
+use tower_http::trace::TraceLayer;
+
 /// A permanent redirect to `to`, keeping the query string. 308, so that
 /// POST requests stay POST requests, with their body.
 pub fn moved<S: Clone + Send + Sync + 'static>(to: &str) -> MethodRouter<S> {
@@ -95,22 +111,6 @@ pub async fn same_origin_writes(request: Request, next: Next) -> Response {
         _ => next.run(request).await,
     }
 }
-
-use axum::extract::Request;
-use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
-use axum::middleware::Next;
-use axum::response::{IntoResponse, Redirect, Response};
-use axum::routing::{any, MethodRouter};
-use axum::Router;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::{Arc, OnceLock};
-use std::time::Duration;
-use tokio::net::TcpListener;
-use tower_http::catch_panic::CatchPanicLayer;
-use tower_http::compression::CompressionLayer;
-use tower_http::cors::{AllowOrigin, CorsLayer};
-use tower_http::timeout::TimeoutLayer;
-use tower_http::trace::TraceLayer;
 
 /// The address to listen on: `{prefix}_ADDRESS` (an IPv4 or IPv6 address,
 /// default `0.0.0.0`) and `{prefix}_PORT` (default `default_port`). An

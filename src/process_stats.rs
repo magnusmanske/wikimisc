@@ -62,12 +62,10 @@ impl ProcessStats {
                 .as_ref()
                 .and_then(|dir| std::fs::read_to_string(dir.join(file)).ok())
         };
+        let (rss_bytes, anon_rss_bytes) = status_memory(status.as_deref());
         Self {
-            rss_bytes: status
-                .as_deref()
-                .and_then(|s| status_field(s, "VmRSS:"))
-                .map(kib_to_bytes),
-            anon_rss_bytes: status.as_deref().and_then(parse_anon_rss).map(kib_to_bytes),
+            rss_bytes,
+            anon_rss_bytes,
             memory_limit_bytes: memory_limit(cgroup.as_deref()),
             cpu_seconds: std::fs::read_to_string("/proc/self/stat")
                 .ok()
@@ -100,12 +98,10 @@ impl MemoryStats {
     pub fn read() -> Self {
         static LIMIT: OnceLock<Option<u64>> = OnceLock::new();
         let status = std::fs::read_to_string("/proc/self/status").ok();
+        let (rss_bytes, anon_rss_bytes) = status_memory(status.as_deref());
         Self {
-            rss_bytes: status
-                .as_deref()
-                .and_then(|s| status_field(s, "VmRSS:"))
-                .map(kib_to_bytes),
-            anon_rss_bytes: status.as_deref().and_then(parse_anon_rss).map(kib_to_bytes),
+            rss_bytes,
+            anon_rss_bytes,
             limit_bytes: *LIMIT.get_or_init(|| memory_limit(cgroup_dir().as_deref())),
         }
     }
@@ -154,6 +150,16 @@ fn parse_anon_rss(raw: &str) -> Option<u64> {
     let anon = status_field(raw, "RssAnon:")?;
     let shmem = status_field(raw, "RssShmem:").unwrap_or(0);
     Some(anon.saturating_add(shmem))
+}
+
+/// Full and anonymous resident memory of a `/proc/self/status` body, in bytes.
+fn status_memory(status: Option<&str>) -> (Option<u64>, Option<u64>) {
+    (
+        status
+            .and_then(|s| status_field(s, "VmRSS:"))
+            .map(kib_to_bytes),
+        status.and_then(parse_anon_rss).map(kib_to_bytes),
+    )
 }
 
 /// `/proc` reports memory in KiB (labelled "kB").

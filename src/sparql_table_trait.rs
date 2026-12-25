@@ -79,6 +79,18 @@ mod tests {
         assert!(!table.is_empty());
         assert_eq!(table.len(), 2);
         assert_eq!(
+            table.get(0),
+            Some(vec![
+                Some(SparqlValue::Entity("Q1".to_string())),
+                Some(SparqlValue::Literal("Earth".to_string())),
+            ])
+        );
+        assert_eq!(
+            table.get(1),
+            Some(vec![Some(SparqlValue::Entity("Q2".to_string())), None])
+        );
+        assert_eq!(table.get(99), None);
+        assert_eq!(
             table.get_row_col(0, 0),
             Some(SparqlValue::Entity("Q1".to_string()))
         );
