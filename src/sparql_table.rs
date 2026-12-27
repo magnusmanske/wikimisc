@@ -53,10 +53,12 @@ impl RowStorage for Vec<SparqlRow> {
         Ok(())
     }
     fn get(&self, idx: usize) -> Option<SparqlRow> {
-        self.as_slice().get(idx).cloned()
+        let rows: &[SparqlRow] = self;
+        rows.get(idx).cloned()
     }
     fn get_cell(&self, row: usize, col: usize) -> Option<SparqlValue> {
-        self.as_slice().get(row)?.get(col)?.to_owned()
+        let rows: &[SparqlRow] = self;
+        rows.get(row)?.get(col)?.to_owned()
     }
     fn len(&self) -> usize {
         Vec::len(self)

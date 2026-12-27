@@ -194,7 +194,7 @@ fn parse_cpu_max(raw: &str) -> Option<f64> {
     let mut parts = raw.split_whitespace();
     let quota: f64 = parts.next()?.parse().ok()?;
     let period: f64 = parts.next()?.parse().ok()?;
-    (period > 0.0).then(|| quota / period)
+    (period > 0.0).then_some(quota / period)
 }
 
 /// The `oom_kill` counter of a cgroup v2 `memory.events` body.
