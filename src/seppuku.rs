@@ -154,10 +154,21 @@ impl Seppuku {
         };
         runtime.spawn(async move {
             let mut deaths = Deaths::new(failures_needed);
+            let probe = Arc::new(Mutex::new(probe));
             loop {
                 tokio::time::sleep(interval).await;
-                // A separate task, so a panicking probe does not end the watch.
-                let verdict = tokio::spawn(probe()).await.unwrap_or(Verdict::Unknown);
+                // Call the probe inside the separate task too, so a panic
+                // before it returns its future cannot end the watch.
+                let probe = Arc::clone(&probe);
+                let verdict = tokio::spawn(async move {
+                    let future = {
+                        let probe = lock(&probe);
+                        (probe)()
+                    };
+                    future.await
+                })
+                .await
+                .unwrap_or(Verdict::Unknown);
                 if let Some(reason) = deaths.record(verdict) {
                     commit(reason).await;
                 }
@@ -215,6 +226,31 @@ mod tests {
         assert_eq!(seppuku.max_seconds, 60);
         assert!(!*seppuku.armed.lock().unwrap());
         assert!(!*seppuku.timer_running.lock().unwrap());
+    }
+
+    #[tokio::test]
+    async fn test_watch_survives_a_probe_panicking_before_returning_a_future() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        Seppuku::watch(
+            Duration::from_millis(10),
+            1,
+            move || -> std::future::Ready<Verdict> {
+                let _ = tx.send(());
+                panic!("probe panicked before returning");
+            },
+        );
+        // The watch keeps calling the probe after the panic.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut calls = 0;
+        while Instant::now() < deadline && calls < 2 {
+            while rx.try_recv().is_ok() {
+                calls += 1;
+            }
+            if calls < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+        assert!(calls >= 2, "the watch stopped after a panicking probe");
     }
 
     #[test]

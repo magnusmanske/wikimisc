@@ -89,9 +89,9 @@ impl ExternalId {
             return None;
         }
         let prop_numeric = Self::prop_numeric(claim.property())?;
-        let datavalue = (*claim.main_snak().data_value()).to_owned()?;
+        let datavalue = claim.main_snak().data_value().as_ref()?;
         let id = match datavalue.value() {
-            Value::StringValue(id) => id,
+            Value::StringValue(id) => id.as_str(),
             _ => return None,
         };
         // NOTE: the value is stored as Wikidata holds it. Rendering it in each

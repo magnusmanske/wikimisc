@@ -53,10 +53,10 @@ impl MergeDiff {
     /// can extend a statement an earlier one added: that later version must
     /// replace the earlier one, or Wikibase would create the statement twice.
     pub fn extend(&mut self, other: &MergeDiff) {
-        self.labels.extend(other.labels.iter().cloned());
-        self.aliases.extend(other.aliases.iter().cloned());
-        self.descriptions.extend(other.descriptions.iter().cloned());
-        self.sitelinks.extend(other.sitelinks.iter().cloned());
+        self.labels.extend_from_slice(&other.labels);
+        self.aliases.extend_from_slice(&other.aliases);
+        self.descriptions.extend_from_slice(&other.descriptions);
+        self.sitelinks.extend_from_slice(&other.sitelinks);
         self.altered_statements.extend(
             other
                 .altered_statements
@@ -200,35 +200,50 @@ impl MergeDiff {
         Some(json!(sitelinks))
     }
 
-    fn clean_snak(&self, snak: &mut serde_json::Value) {
+    fn clean_snak(snak: &mut serde_json::Value) {
         if let Some(o) = snak.as_object_mut() {
             o.remove("datatype");
         }
     }
 
+    /// Removes the `datatype` field from every snak in a
+    /// `{"property": [snak, …]}` map, as `wbeditentity` does not take it.
+    fn clean_snaks_by_property(snaks_by_property: &mut serde_json::Value) {
+        if let Some(map) = snaks_by_property.as_object_mut() {
+            for snaks in map.values_mut() {
+                if let Some(snaks) = snaks.as_array_mut() {
+                    for snak in snaks {
+                        Self::clean_snak(snak);
+                    }
+                }
+            }
+        }
+    }
+
     fn serialize_claims(&self) -> Option<serde_json::Value> {
+        // Altered statements are a HashMap; sort them so the payload is stable
+        // across runs (claim order is not significant to Wikibase).
+        let mut altered: Vec<(&String, &Statement)> = self.altered_statements.iter().collect();
+        altered.sort_by(|a, b| a.0.cmp(b.0));
         let ret: Vec<serde_json::Value> = self
             .added_statements
             .iter()
-            .chain(self.altered_statements.values())
+            .chain(altered.into_iter().map(|(_, statement)| statement))
             .map(|c| json!(c))
             .map(|mut c| {
                 if let Some(snak) = c.get_mut("mainsnak") {
-                    self.clean_snak(snak);
+                    Self::clean_snak(snak);
                 }
 
                 if let Some(references) = c.get_mut("references").and_then(|r| r.as_array_mut()) {
                     for refgroup in references {
-                        if let Some(prop_snaks_map) = refgroup["snaks"].as_object_mut() {
-                            for (_, snaks) in prop_snaks_map.iter_mut() {
-                                if let Some(snaks_array) = snaks.as_array_mut() {
-                                    for snak in snaks_array {
-                                        self.clean_snak(snak);
-                                    }
-                                }
-                            }
+                        if let Some(snaks) = refgroup.get_mut("snaks") {
+                            Self::clean_snaks_by_property(snaks);
                         }
                     }
+                }
+                if let Some(qualifiers) = c.get_mut("qualifiers") {
+                    Self::clean_snaks_by_property(qualifiers);
                 }
                 c
             })
@@ -589,6 +604,27 @@ mod tests {
                 assert!(
                     snak.get("datatype").is_none(),
                     "datatype should be cleaned from reference snaks"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_serialize_claims_qualifier_snaks_cleaned() {
+        let mut diff = MergeDiff::new();
+        diff.added_statements.push(Statement::new_normal(
+            Snak::new_string("P1476", "hello"),
+            vec![Snak::new_string("P1", "qualifier")],
+            vec![],
+        ));
+        let serialized = serde_json::to_value(&diff).unwrap();
+        let claims = serialized["claims"].as_array().unwrap();
+        let qualifiers = claims[0]["qualifiers"].as_object().unwrap();
+        for snaks in qualifiers.values() {
+            for snak in snaks.as_array().unwrap() {
+                assert!(
+                    snak.get("datatype").is_none(),
+                    "datatype should be cleaned from qualifier snaks"
                 );
             }
         }

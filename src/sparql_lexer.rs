@@ -164,14 +164,17 @@ fn name_len(text: &str, is_name_char: fn(char) -> bool) -> usize {
 /// `.`, `-`, `:` and `%`, and `\` escapes the next character, but it cannot
 /// end in `.` — that is the triple terminator in `wd:Q5.`.
 fn word_len(text: &str) -> usize {
-    let mut len = 0;
+    // End excluding trailing unescaped dots; an escaped dot stays part of the
+    // prefixed name (`ex:a\.`).
+    let mut trimmed = 0;
     let mut chars = text.char_indices().peekable();
     while let Some((i, c)) = chars.next() {
         if c == '\\' {
-            match chars.next() {
-                Some((j, escaped)) => len = j + escaped.len_utf8(),
-                None => len = i + 1,
-            }
+            let end = match chars.next() {
+                Some((j, escaped)) => j + escaped.len_utf8(),
+                None => i + 1,
+            };
+            trimmed = end;
             continue;
         }
         let is_name_char =
@@ -179,9 +182,11 @@ fn word_len(text: &str) -> usize {
         if !is_name_char || (c == '@' && i > 0) {
             break;
         }
-        len = i + c.len_utf8();
+        if c != '.' {
+            trimmed = i + c.len_utf8();
+        }
     }
-    text[..len].trim_end_matches('.').len().max(1)
+    trimmed.max(1)
 }
 
 /// How the brackets `( … )` and `{ … }` of a token list nest, worked out in
@@ -348,6 +353,8 @@ mod tests {
     #[test]
     fn test_prefixed_names_keep_inner_dots() {
         assert_eq!(texts("ex:a.b ex:c."), ["ex:a.b", "ex:c", "."]);
+        // An escaped dot at the end belongs to the name.
+        assert_eq!(texts(r"ex:a\. ex:b\.."), [r"ex:a\.", r"ex:b\.", "."]);
     }
 
     #[test]

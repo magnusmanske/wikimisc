@@ -116,7 +116,8 @@ impl Wiki {
 
     /// From the old tools' `en.wikipedia` form.
     pub fn from_domain_prefix(prefix: &str) -> Result<Self, UnknownWiki> {
-        let (language, project) = prefix.trim().split_once('.').unwrap_or((prefix, ""));
+        let prefix = prefix.trim();
+        let (language, project) = prefix.split_once('.').unwrap_or((prefix, ""));
         Self::new(language, project)
     }
 

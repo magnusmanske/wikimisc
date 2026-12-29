@@ -110,8 +110,9 @@ fn duration_edit(value: &Token, datatype: &Token) -> Option<Edit> {
 /// a long one (`"""…"""`).
 fn single_quote(literal: &str) -> Option<char> {
     let quote = literal.chars().next()?;
-    let long: String = [quote; 3].iter().collect();
-    (!literal.starts_with(&long)).then_some(quote)
+    let mut rest = literal.chars().skip(1);
+    let long = rest.next() == Some(quote) && rest.next() == Some(quote);
+    (!long).then_some(quote)
 }
 
 #[cfg(test)]

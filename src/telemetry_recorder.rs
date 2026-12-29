@@ -89,7 +89,16 @@ impl TelemetryRecorder {
                 .clear_with(|chunk| values.extend(chunk.iter().copied().filter(|v| v.is_finite())));
             let totals = histogram_totals.entry(key.clone()).or_insert((0.0, 0.0));
             totals.0 += values.len() as f64;
-            totals.1 += values.iter().sum::<f64>();
+            let sum = totals.1 + values.iter().sum::<f64>();
+            totals.1 = if sum.is_finite() {
+                sum
+            } else if sum.is_nan() {
+                totals.1
+            } else if sum.is_sign_positive() {
+                f64::MAX
+            } else {
+                f64::MIN
+            };
             ret.extend(expand_histogram(key, *totals, &mut values));
         });
         ret
@@ -216,6 +225,19 @@ mod tests {
         assert_eq!(find(&snap, "latency_count").unwrap().value, 2.0);
         assert_eq!(find(&snap, "latency_sum").unwrap().value, 4.0);
         assert_eq!(find(&snap, "latency_max").unwrap().value, 3.0);
+        assert!(snap.iter().all(|m| m.value.is_finite()));
+    }
+
+    #[test]
+    fn test_histogram_sum_stays_finite() {
+        let recorder = TelemetryRecorder::new(HashSet::new());
+        metrics::with_local_recorder(&recorder, || {
+            metrics::histogram!("big").record(f64::MAX);
+            metrics::histogram!("big").record(f64::MAX);
+        });
+        let snap = recorder.snapshot(&mut HistogramTotals::new());
+        assert_eq!(find(&snap, "big_count").unwrap().value, 2.0);
+        assert!(find(&snap, "big_sum").unwrap().value.is_finite());
         assert!(snap.iter().all(|m| m.value.is_finite()));
     }
 

@@ -602,13 +602,26 @@ impl EntityId {
         let rest = strip_prefix_ignore_case(uri, "https://")
             .or_else(|| strip_prefix_ignore_case(uri, "http://"))?;
         let (_host, path) = rest.split_once('/')?;
-        let id = path
-            .strip_prefix("entity/")
-            .or_else(|| path.strip_prefix("wiki/Special:EntityPage/"))
-            .or_else(|| path.strip_prefix("wiki/"))?;
+        let (id, is_page) = if let Some(id) = path.strip_prefix("entity/") {
+            (id, false)
+        } else if let Some(id) = path.strip_prefix("wiki/Special:EntityPage/") {
+            (id, true)
+        } else {
+            let id = path.strip_prefix("wiki/")?;
+            (id, true)
+        };
         let id = id.split(['?', '#']).next().unwrap_or(id);
-        // A page title carries its namespace: `Property:P31`, `Lexeme:L7`.
-        Some(id.rsplit_once(':').map_or(id, |(_namespace, id)| id))
+        if !is_page {
+            return Some(id);
+        }
+        // Known entity page namespaces; any other colon in a title is not a
+        // namespace we recognise (`Category:Q42` is not item Q42).
+        Some(
+            ["Property:", "Lexeme:", "EntitySchema:"]
+                .iter()
+                .find_map(|prefix| id.strip_prefix(prefix))
+                .unwrap_or(id),
+        )
     }
 
     /// The concept URI: `http://www.wikidata.org/entity/Q42`, or
@@ -1044,6 +1057,24 @@ mod tests {
         assert!(ItemId::from_uri("http://www.wikidata.org/entity/P31").is_err());
         assert!(ItemId::from_uri("http://www.wikidata.org/entity/statement/Q1-abc").is_err());
         assert!(EntityId::from_uri("http://www.wikidata.org/entity/Q42x").is_err());
+        assert_eq!(
+            EntityId::from_uri("https://www.wikidata.org/wiki/Property:P31").unwrap(),
+            EntityId::Property(PropertyId::new(31))
+        );
+        assert_eq!(
+            EntityId::from_uri("https://www.wikidata.org/wiki/Special:EntityPage/Q42").unwrap(),
+            EntityId::Item(ItemId::new(42))
+        );
+        for not_an_entity in [
+            "https://en.wikipedia.org/wiki/Category:Q42",
+            "https://www.wikidata.org/wiki/Talk:P31",
+            "https://commons.wikimedia.org/wiki/File:M123",
+        ] {
+            assert!(
+                EntityId::from_uri(not_an_entity).is_err(),
+                "{not_an_entity}"
+            );
+        }
         assert_eq!(ItemId::new(42).uri(), "http://www.wikidata.org/entity/Q42");
         assert_eq!(
             MediaInfoId::new(5).uri(),

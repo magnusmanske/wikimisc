@@ -126,9 +126,13 @@ impl Serialize for SparqlValue {
     {
         match self {
             SparqlValue::Entity(entity) => {
+                let uri = entity.parse::<EntityId>().map_or_else(
+                    |_| format!("http://www.wikidata.org/entity/{entity}"),
+                    |id| id.uri(),
+                );
                 let mut s = serializer.serialize_struct("Entity", 2)?;
                 s.serialize_field("type", "uri")?;
-                s.serialize_field("value", &format!("http://www.wikidata.org/entity/{entity}"))?;
+                s.serialize_field("value", &uri)?;
                 s.end()
             }
             SparqlValue::File(file) => {
@@ -264,6 +268,17 @@ mod tests {
         let ent2: SparqlValue = serde_json::from_str(&json).unwrap();
         assert_eq!(ent, ent2);
         assert_eq!(ent2, SparqlValue::Entity(entity.to_string()));
+    }
+
+    #[test]
+    fn test_serialize_mediainfo_entity_round_trips() {
+        let json = r#"{"type":"uri","value":"https://commons.wikimedia.org/entity/M5"}"#;
+        let value = SparqlValue::new_from_json(&serde_json::from_str(json).unwrap()).unwrap();
+        assert_eq!(value, SparqlValue::Entity("M5".to_string()));
+        assert_eq!(
+            serde_json::to_string(&value).unwrap(),
+            r#"{"type":"uri","value":"https://commons.wikimedia.org/entity/M5"}"#
+        );
     }
 
     #[test]

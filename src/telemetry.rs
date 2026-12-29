@@ -34,14 +34,14 @@
 use crate::process_stats::ProcessStats;
 use crate::telemetry_recorder::HistogramTotals;
 use crate::telemetry_wire::{
-    is_valid_component, Event, Exit, ExitKind, Instance, Labels, Metric, MetricKind, Payload,
-    MAX_EVENTS, MAX_METRICS, VERSION,
+    is_valid_component, is_valid_metric, Event, Exit, ExitKind, Instance, Labels, Metric,
+    MetricKind, Payload, MAX_EVENTS, MAX_METRICS, MAX_TEXT, VERSION,
 };
 use metrics::Recorder;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub use crate::telemetry_recorder::TelemetryRecorder;
@@ -163,8 +163,17 @@ impl ExitReason {
         };
         Exit {
             reason,
-            detail: detail.to_string(),
+            detail: clamp_text(detail),
         }
+    }
+}
+
+/// `text`, cut to the dashboard's [`MAX_TEXT`] characters.
+fn clamp_text(text: &str) -> String {
+    if text.chars().count() > MAX_TEXT {
+        text.chars().take(MAX_TEXT).collect()
+    } else {
+        text.to_string()
     }
 }
 
@@ -428,7 +437,10 @@ struct Sent {
 }
 
 impl PushState {
-    fn queue_event(&mut self, level: Level, message: String) {
+    fn queue_event(&mut self, level: Level, mut message: String) {
+        if message.chars().count() > MAX_TEXT {
+            message = message.chars().take(MAX_TEXT).collect();
+        }
         if self.events.len() >= MAX_QUEUED_EVENTS {
             self.events.pop_front();
         }
@@ -542,6 +554,18 @@ impl Telemetry {
         lock(&self.inner.state).queue_event(level, message.into());
     }
 
+    /// [`Self::event`] for the panic hook: never blocks on the state lock,
+    /// which the panicking thread itself may be holding.
+    fn event_from_hook(&self, level: Level, message: String) {
+        match self.inner.state.try_lock() {
+            Ok(mut state) => state.queue_event(level, message),
+            Err(TryLockError::Poisoned(poisoned)) => {
+                poisoned.into_inner().queue_event(level, message)
+            }
+            Err(TryLockError::WouldBlock) => {}
+        }
+    }
+
     /// Sends the final push, telling the dashboard why the process is
     /// ending, and stops regular pushes. Waits at most a few seconds. Call it
     /// right before the process exits.
@@ -604,6 +628,15 @@ impl Telemetry {
         client: &reqwest::Client,
         exit: Option<&ExitReason>,
     ) -> Result<(), TelemetryError> {
+        self.push_inner(client, exit, false).await
+    }
+
+    async fn push_inner(
+        &self,
+        client: &reqwest::Client,
+        exit: Option<&ExitReason>,
+        emergency: bool,
+    ) -> Result<(), TelemetryError> {
         let _push_lock = if exit.is_some() {
             // Sent without the lock if need be; see FINAL_PUSH_LOCK_WAIT.
             tokio::time::timeout(FINAL_PUSH_LOCK_WAIT, self.inner.push_lock.lock())
@@ -617,7 +650,11 @@ impl Telemetry {
             }
             Some(guard)
         };
-        let (payload, sent) = self.payload(exit);
+        let (payload, sent) = if emergency {
+            (self.emergency_payload(exit), Sent::default())
+        } else {
+            self.payload(exit)
+        };
         let response = client
             .post(&self.inner.url)
             .bearer_auth(&self.inner.token)
@@ -632,16 +669,30 @@ impl Telemetry {
                 message: message.chars().take(200).collect(),
             });
         }
-        lock(&self.inner.state).acknowledge(sent);
+        if !emergency {
+            lock(&self.inner.state).acknowledge(sent);
+        }
         Ok(())
     }
 
     /// The payload, and what it carries that needs acknowledging.
     fn payload(&self, exit: Option<&ExitReason>) -> (Payload, Sent) {
+        let metrics = self.system_metrics();
         let mut state = lock(&self.inner.state);
-        let mut metrics = self.system_metrics();
+        self.payload_locked(&mut state, exit, metrics)
+    }
+
+    fn payload_locked(
+        &self,
+        state: &mut PushState,
+        exit: Option<&ExitReason>,
+        mut metrics: Vec<Metric>,
+    ) -> (Payload, Sent) {
         let recorded = self.inner.recorder.snapshot(&mut state.histogram_totals);
         metrics.extend(recorded);
+        // The dashboard skips invalid metrics; drop them before they can take
+        // up the per-push limit.
+        metrics.retain(is_valid_metric);
         // Counters that have not changed since the last acknowledged push are left out.
         metrics.retain(|m| {
             m.kind == MetricKind::Gauge
@@ -665,6 +716,32 @@ impl Telemetry {
             exit: exit.map(ExitReason::wire),
         };
         (payload, sent)
+    }
+
+    /// For the final push from the panic hook: never waits on the state mutex,
+    /// which the panicking thread may itself be holding. Without the lock it
+    /// still carries the process readings and the exit reason.
+    fn emergency_payload(&self, exit: Option<&ExitReason>) -> Payload {
+        let system = self.system_metrics();
+        match self.inner.state.try_lock() {
+            Ok(mut state) => self.payload_locked(&mut state, exit, system).0,
+            Err(TryLockError::Poisoned(poisoned)) => {
+                self.payload_locked(&mut poisoned.into_inner(), exit, system)
+                    .0
+            }
+            Err(TryLockError::WouldBlock) => {
+                let mut metrics = system;
+                metrics.retain(is_valid_metric);
+                metrics.truncate(MAX_METRICS);
+                Payload {
+                    v: VERSION,
+                    instance: self.inner.instance.clone(),
+                    metrics,
+                    events: Vec::new(),
+                    exit: exit.map(ExitReason::wire),
+                }
+            }
+        }
     }
 
     /// Process readings, first in the list so the per-push limit never cuts them.
@@ -719,7 +796,7 @@ impl Telemetry {
             previous(info);
             let location = panic_location(info);
             me.inner.panics.fetch_add(1, Ordering::Relaxed);
-            me.event(Level::Error, format!("panic at {location}"));
+            me.event_from_hook(Level::Error, format!("panic at {location}"));
             if this_panic_ends_process() {
                 me.shutdown_blocking(ExitReason::Panic(format!("at {location}")));
             }
@@ -741,8 +818,11 @@ impl Telemetry {
                 }
                 // A fresh client: the service's pooled connections belong to its runtime.
                 let Ok(client) = http_client() else { return };
-                let _ =
-                    tokio::time::timeout(FINAL_PUSH_TIMEOUT, me.push(&client, Some(&reason))).await;
+                let _ = tokio::time::timeout(
+                    FINAL_PUSH_TIMEOUT,
+                    me.push_inner(&client, Some(&reason), true),
+                )
+                .await;
             });
         };
         // Not `std::thread::spawn`, which panics if no thread can be created:
@@ -1578,6 +1658,37 @@ mod tests {
         assert!(matches!(err, TelemetryError::Rejected { status: 302, .. }));
         assert_eq!(received(&server).await.len(), 1, "redirect not followed");
         assert!(lock(&t.inner.state).acked.is_empty());
+    }
+
+    #[test]
+    fn test_long_event_and_exit_text_are_truncated() {
+        let mut state = PushState::default();
+        state.queue_event(Level::Info, "x".repeat(MAX_TEXT + 100));
+        assert_eq!(state.events[0].event.message.chars().count(), MAX_TEXT);
+        let exit = ExitReason::Other("y".repeat(MAX_TEXT + 100)).wire();
+        assert_eq!(exit.detail.chars().count(), MAX_TEXT);
+    }
+
+    #[test]
+    fn test_final_push_from_panic_hook_does_not_wait_for_the_state_lock() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(200))
+                .mount(&server)
+                .await;
+            let t = telemetry(&server.uri());
+            let state = lock(&t.inner.state);
+            t.shutdown_blocking(ExitReason::Panic("at src/main.rs:1:1".to_string()));
+            drop(state);
+            let pushes = received(&server).await;
+            assert_eq!(pushes.len(), 1);
+            assert_eq!(pushes[0]["exit"]["reason"], "panic");
+        });
     }
 
     #[test]

@@ -220,14 +220,14 @@ impl<E> RetryPolicy<E> {
             .saturating_mul(2u32.saturating_pow(retries_done))
             .min(self.max_wait);
         let backoff = if self.jitter {
-            backoff.saturating_add(random_up_to(backoff / 2))
+            backoff
+                .saturating_add(random_up_to(backoff / 2))
+                .min(self.max_wait)
         } else {
             backoff
         };
         match asked {
-            Some(asked) if asked > self.max_wait => {
-                self.clamp_retry_after.then(|| self.max_wait.max(backoff))
-            }
+            Some(asked) if asked > self.max_wait => self.clamp_retry_after.then_some(self.max_wait),
             Some(asked) => Some(backoff.max(asked)),
             None => Some(backoff),
         }
@@ -403,6 +403,23 @@ mod tests {
             assert!(wait >= Duration::from_secs(2), "{wait:?}");
             assert!(wait <= Duration::from_secs(3), "{wait:?}");
         }
+    }
+
+    #[test]
+    fn test_jitter_never_exceeds_the_maximum_wait() {
+        let policy = RetryPolicy::<TestError>::new(10)
+            .with_initial_backoff(Duration::from_secs(10))
+            .with_max_wait(Duration::from_secs(2))
+            .with_jitter();
+        for done in 0..10 {
+            let wait = policy.delay(&TestError::Transient, done).unwrap();
+            assert!(wait <= Duration::from_secs(2), "{done}: {wait:?}");
+        }
+        let clamped = policy.clamp_retry_after();
+        assert_eq!(
+            clamped.delay(&TestError::Busy(30), 0),
+            Some(Duration::from_secs(2))
+        );
     }
 
     #[test]

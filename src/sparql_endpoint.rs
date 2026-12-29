@@ -176,6 +176,9 @@ impl SparqlEndpoint {
     /// Declarations are found on the query's tokens, so `PREFIX` inside a
     /// comment, string, IRI, variable or prefixed name does not count.
     pub fn prepare_query(&self, sparql: &str) -> String {
+        if self.prefixes.is_empty() {
+            return sparql.to_string();
+        }
         let declared = declared_prefixes(sparql);
         let mut query = String::new();
         for (name, iri) in &self.prefixes {

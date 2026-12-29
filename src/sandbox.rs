@@ -173,7 +173,6 @@ const SYSTEM_READ_ONLY: &[&str] = &[
     "/etc/wmcs-project",
     "/etc/ld.so.cache",
     "/etc/hostname",
-    "/dev/null",
     "/dev/urandom",
     // wikimisc::process_stats, telemetry binary hash and host name
     "/proc/self/status",
@@ -189,15 +188,17 @@ const SYSTEM_READ_ONLY: &[&str] = &[
 
 impl Policy {
     /// The system paths DNS, TLS, the dynamic loader, process statistics and
-    /// the allocator need, plus `$SSL_CERT_FILE` and `$SSL_CERT_DIR` when set.
-    /// Missing paths are skipped and duplicates removed, so this is safe to
-    /// use on any platform.
+    /// the allocator need, `/dev/null` read-write (programs open it for
+    /// writing), plus `$SSL_CERT_FILE` and `$SSL_CERT_DIR` when set. Missing
+    /// paths are skipped and duplicates removed, so this is safe to use on
+    /// any platform.
     #[must_use]
     pub fn system() -> Self {
         let mut policy = Self::default();
         for path in SYSTEM_READ_ONLY {
             policy.add_read_only(path);
         }
+        policy.add_read_write("/dev/null");
         for variable in ["SSL_CERT_FILE", "SSL_CERT_DIR"] {
             if let Some(path) = std::env::var_os(variable) {
                 policy.add_read_only(path);
@@ -351,17 +352,22 @@ pub fn support() -> SandboxSupport {
         Access, AccessFs, PathBeneath, PathFd, Ruleset, RulesetAttr, RulesetCreatedAttr, ABI,
     };
 
-    let probe = std::thread::spawn(
-        || -> Result<landlock::LandlockStatus, Box<dyn std::error::Error + Send + Sync>> {
-            let access = AccessFs::from_all(ABI::V1);
-            let status = Ruleset::default()
-                .handle_access(access)?
-                .create()?
-                .add_rule(PathBeneath::new(PathFd::new("/")?, access))?
-                .restrict_self()?;
-            Ok(status.landlock)
-        },
-    );
+    let Ok(probe) = std::thread::Builder::new()
+        .name("landlock-probe".to_string())
+        .spawn(
+            || -> Result<landlock::LandlockStatus, Box<dyn std::error::Error + Send + Sync>> {
+                let access = AccessFs::from_all(ABI::V1);
+                let status = Ruleset::default()
+                    .handle_access(access)?
+                    .create()?
+                    .add_rule(PathBeneath::new(PathFd::new("/")?, access))?
+                    .restrict_self()?;
+                Ok(status.landlock)
+            },
+        )
+    else {
+        return SandboxSupport::Failed;
+    };
     match probe.join() {
         Ok(Ok(landlock::LandlockStatus::Available {
             effective_abi,
@@ -425,8 +431,10 @@ pub fn apply(policy: &Policy) -> Result<SandboxStatus, SandboxError> {
         RulesetCreatedAttr, RulesetStatus, Scope, ABI,
     };
 
-    let abi = match support() {
-        SandboxSupport::Available { effective_abi, .. } => ABI::from(i32::from(effective_abi)),
+    let (abi, abi_number) = match support() {
+        SandboxSupport::Available { effective_abi, .. } => {
+            (ABI::from(i32::from(effective_abi)), effective_abi)
+        }
         SandboxSupport::NotEnabled
         | SandboxSupport::NotImplemented
         | SandboxSupport::UnsupportedPlatform
@@ -485,7 +493,11 @@ pub fn apply(policy: &Policy) -> Result<SandboxStatus, SandboxError> {
     for path in &policy.read_write {
         let mut rights: BitFlags<AccessFs> =
             (AccessFs::from_read(abi) | AccessFs::from_write(abi)) & !AccessFs::Execute;
-        if path.canonicalize().as_deref().is_ok_and(Path::is_file) {
+        if path
+            .canonicalize()
+            .as_deref()
+            .is_ok_and(|path| !path.is_dir())
+        {
             rights &= AccessFs::from_file(abi);
         }
         ruleset = add_path(ruleset, path, rights)?;
@@ -510,11 +522,25 @@ pub fn apply(policy: &Policy) -> Result<SandboxStatus, SandboxError> {
         .no_new_privs(true)
         .restrict_self()
         .map_err(apply_error)?;
-    Ok(match status.ruleset {
+    let status = match status.ruleset {
         RulesetStatus::FullyEnforced => SandboxStatus::FullyEnforced,
         RulesetStatus::PartiallyEnforced => SandboxStatus::PartiallyEnforced,
         RulesetStatus::NotEnforced => SandboxStatus::NotEnforced,
-    })
+    };
+    Ok(status_for_abi(status, abi_number, policy))
+}
+
+/// Landlock restrictions on TCP need ABI 4; before that a policy asking for
+/// them is only partially enforced, even though the kernel reports the
+/// filesystem rules as fully enforced.
+#[cfg(any(target_os = "linux", test))]
+fn status_for_abi(status: SandboxStatus, abi: u8, policy: &Policy) -> SandboxStatus {
+    let tcp_requested = !policy.connect_tcp_unrestricted || !policy.bind_tcp.is_empty();
+    if status == SandboxStatus::FullyEnforced && abi < 4 && tcp_requested {
+        SandboxStatus::PartiallyEnforced
+    } else {
+        status
+    }
 }
 
 /// Applies the policy; Landlock is Linux-only.
@@ -641,9 +667,41 @@ mod tests {
             .any(|path| path.ends_with("cmdline")));
         assert!(!policy.read_only.contains(&PathBuf::from("/")));
         assert!(!policy.read_only.contains(&PathBuf::from("/proc")));
-        assert!(policy.read_write.is_empty());
+        assert!(!policy.read_only.contains(&PathBuf::from("/dev/null")));
+        // `/dev/null` is writable; nothing else is.
+        assert!(policy
+            .read_write
+            .iter()
+            .all(|path| path == Path::new("/dev/null")));
         assert!(policy.connect_tcp.is_empty());
         assert!(policy.bind_tcp.is_empty());
+    }
+
+    #[test]
+    fn tcp_policy_below_abi4_is_only_partially_enforced() {
+        let restricted = Policy::default();
+        let unrestricted = Policy {
+            connect_tcp_unrestricted: true,
+            ..Policy::default()
+        };
+        assert_eq!(
+            status_for_abi(SandboxStatus::FullyEnforced, 3, &restricted),
+            SandboxStatus::PartiallyEnforced
+        );
+        assert_eq!(
+            status_for_abi(SandboxStatus::FullyEnforced, 4, &restricted),
+            SandboxStatus::FullyEnforced
+        );
+        assert_eq!(
+            status_for_abi(SandboxStatus::FullyEnforced, 3, &unrestricted),
+            SandboxStatus::FullyEnforced
+        );
+        let mut with_bind = unrestricted.clone();
+        with_bind.bind_tcp.insert(8080);
+        assert_eq!(
+            status_for_abi(SandboxStatus::FullyEnforced, 3, &with_bind),
+            SandboxStatus::PartiallyEnforced
+        );
     }
 
     #[test]

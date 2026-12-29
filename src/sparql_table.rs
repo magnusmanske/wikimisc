@@ -16,8 +16,8 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum SparqlTableError {
-    /// A row was pushed before the header list was established, so its cells
-    /// cannot be assigned to columns.
+    /// A result had bindings but no header variable list (`head.vars`), so
+    /// its cells cannot be assigned to columns.
     #[error("header not set")]
     HeaderNotSet,
 }

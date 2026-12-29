@@ -1,8 +1,8 @@
 //! Small async caches for values fetched now and then from elsewhere.
 //!
-//! Concurrent callers wait for one fetch instead of each making their own.
-//! Keys and values are kept at most `max_age`; the map variants also bound
-//! how many entries they hold.
+//! Concurrent callers of [`TimedCache`] wait for one fetch instead of each
+//! making their own. Keys and values are kept at most `max_age`; the map
+//! variants also bound how many entries they hold.
 
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -88,12 +88,14 @@ impl<K: Eq + Hash, V> TimedMap<K, V> {
             }
         }
         let value = Arc::new(fetch().await?);
-        let mut entries = self.entries.lock().await;
-        let entries = entries.get_or_insert_with(HashMap::new);
-        if entries.len() >= self.capacity {
-            entries.clear();
+        if self.capacity > 0 {
+            let mut entries = self.entries.lock().await;
+            let entries = entries.get_or_insert_with(HashMap::new);
+            if entries.len() >= self.capacity {
+                entries.clear();
+            }
+            entries.insert(key, (Instant::now(), value.clone()));
         }
-        entries.insert(key, (Instant::now(), value.clone()));
         Ok(value)
     }
 }
@@ -209,6 +211,23 @@ mod tests {
             .get_or_fetch("d", async || Err::<i32, _>("down"))
             .await
             .is_err());
+
+        // A zero-capacity map keeps nothing.
+        let empty = TimedMap::new(Duration::from_secs(60), 0);
+        assert_eq!(
+            *empty
+                .get_or_fetch("a", async || Ok::<_, ()>(1))
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            *empty
+                .get_or_fetch("a", async || Ok::<_, ()>(2))
+                .await
+                .unwrap(),
+            2
+        );
     }
 
     #[tokio::test]

@@ -50,6 +50,16 @@ struct LookupMaps {
     wiki_by_url: HashMap<String, String>,
 }
 
+/// Whether a site-matrix flag is set: a string (formatversion=1 uses `""`)
+/// or `true` (formatversion=2); absent or `false` is unset.
+fn flag_is_set(site: &Value, key: &str) -> bool {
+    match site.get(key) {
+        Some(Value::String(_)) => true,
+        Some(Value::Bool(set)) => *set,
+        _ => false,
+    }
+}
+
 impl LookupMaps {
     fn from_site_matrix(site_matrix: &Value) -> Self {
         let mut maps = Self::default();
@@ -66,8 +76,9 @@ impl LookupMaps {
                 continue;
             };
             for site in sites {
-                // Skip closed or private sites
-                if site["closed"].as_str().is_some() || site["private"].as_str().is_some() {
+                // Skip closed or private sites. Formatversion=1 marks them with
+                // an empty string, formatversion=2 with `true`.
+                if flag_is_set(site, "closed") || flag_is_set(site, "private") {
                     continue;
                 }
                 let (Some(dbname), Some(url)) = (site["dbname"].as_str(), site["url"].as_str())
@@ -158,7 +169,8 @@ impl SiteMatrix {
         let wiki = &Self::normalize_wiki_name(wiki);
 
         // Handle special cases
-        match wiki.replace('_', "-").as_str() {
+        let key = wiki.replace('_', "-");
+        match key.as_str() {
             "be-taraskwiki" | "be-x-oldwiki" => {
                 return Ok("https://be-tarask.wikipedia.org".to_string())
             }
@@ -166,10 +178,9 @@ impl SiteMatrix {
             _ => {}
         }
 
-        let keys = wiki.replace('_', "-");
         let maps = self.lookup().ok_or(SiteMatrixError::NotAnObject)?;
         maps.url_by_wiki
-            .get(&keys)
+            .get(&key)
             .cloned()
             .ok_or_else(|| SiteMatrixError::UnknownWiki(wiki.to_string()))
     }
@@ -234,15 +245,16 @@ impl SiteMatrix {
     /// The `Api`s returned for a wiki share one HTTP client and its cookie
     /// jar, so they are for reading: logging in on one would log in all.
     pub async fn cached_api_for_wiki(&self, wiki: &str) -> Result<Api, SiteMatrixError> {
-        if let Some(api) = self.api_cache.read().await.get(wiki) {
+        let key = Self::normalize_wiki_name(wiki).into_owned();
+        if let Some(api) = self.api_cache.read().await.get(&key) {
             return Ok(api.clone());
         }
         // Built without holding the lock, so a slow wiki does not hold up
         // the others; two first requests may both build one, which is
         // harmless.
-        let api = self.get_api_for_wiki(wiki).await?;
+        let api = self.get_api_for_wiki(&key).await?;
         let mut cache = self.api_cache.write().await;
-        Ok(cache.entry(wiki.to_string()).or_insert(api).clone())
+        Ok(cache.entry(key).or_insert(api).clone())
     }
 
     /// The languages in the matrix, in its order.
@@ -323,6 +335,29 @@ mod tests {
             ("commonswiki", "commonswiki"),
         ] {
             assert_eq!(SiteMatrix::normalize_wiki_name(given), expected);
+        }
+    }
+
+    #[test]
+    fn test_closed_and_private_flags_are_honoured_in_both_formats() {
+        let matrix = serde_json::json!({
+            "sitematrix": {
+                "0": {
+                    "site": [
+                        {"url": "https://a.org", "dbname": "awiki"},
+                        {"url": "https://b.org", "dbname": "bwiki", "closed": true},
+                        {"url": "https://c.org", "dbname": "cwiki", "private": true},
+                        {"url": "https://d.org", "dbname": "dwiki", "closed": ""},
+                        {"url": "https://e.org", "dbname": "ewiki", "closed": false, "private": false}
+                    ]
+                }
+            }
+        });
+        let maps = LookupMaps::from_site_matrix(&matrix);
+        assert!(maps.url_by_wiki.contains_key("awiki"));
+        assert!(maps.url_by_wiki.contains_key("ewiki"));
+        for hidden in ["bwiki", "cwiki", "dwiki"] {
+            assert!(!maps.url_by_wiki.contains_key(hidden), "{hidden}");
         }
     }
 

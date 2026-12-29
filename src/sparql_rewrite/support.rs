@@ -40,7 +40,11 @@ impl<'a> Prefixes<'a> {
     /// known prefix.
     pub fn resolve(&self, token: &Token) -> Option<String> {
         match token.kind {
-            TokenKind::Iri => token.text.get(1..token.text.len() - 1).map(str::to_string),
+            TokenKind::Iri => token
+                .text
+                .strip_prefix('<')
+                .and_then(|iri| iri.strip_suffix('>'))
+                .map(str::to_string),
             TokenKind::Word => {
                 let (prefix, local) = token.text.split_once(':')?;
                 let namespace = self.declared.get(prefix).copied().or_else(|| {

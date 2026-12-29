@@ -101,10 +101,7 @@ impl LatLon {
         if numbers.next().is_some() || !is_wkt_number(lon) || !is_wkt_number(lat) {
             return None;
         }
-        Some(Self {
-            lat: lat.parse().ok()?,
-            lon: lon.parse().ok()?,
-        })
+        Self::try_new(lat.parse().ok()?, lon.parse().ok()?).ok()
     }
 
     /// The point as WKT, `Point(lon lat)`.
@@ -168,7 +165,7 @@ impl FromStr for LatLon {
             .trim()
             .parse::<f64>()
             .map_err(|_| longitude())?;
-        Ok(Self { lat, lon })
+        Self::try_new(lat, lon)
     }
 }
 
@@ -176,16 +173,23 @@ impl FromStr for LatLon {
 /// bare number is metres. Negative and non-finite distances are rejected.
 pub fn parse_distance_m(s: &str) -> Option<f64> {
     let s = s.trim();
-    let lower = s.to_ascii_lowercase();
-    let (number, factor) = if let Some(number) = lower.strip_suffix("km") {
+    let (number, factor) = if let Some(number) = strip_suffix_ignore_ascii_case(s, "km") {
         (number, 1000.0)
-    } else if let Some(number) = lower.strip_suffix('m') {
+    } else if let Some(number) = strip_suffix_ignore_ascii_case(s, "m") {
         (number, 1.0)
     } else {
-        (lower.as_str(), 1.0)
+        (s, 1.0)
     };
     let value = number.trim().parse::<f64>().ok()? * factor;
     (value.is_finite() && value >= 0.0).then_some(value)
+}
+
+/// `s` without `suffix`, comparing ASCII case-insensitively.
+fn strip_suffix_ignore_ascii_case<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
+    let prefix_len = s.len().checked_sub(suffix.len())?;
+    let prefix = s.get(..prefix_len)?;
+    let tail = s.get(prefix_len..)?;
+    tail.eq_ignore_ascii_case(suffix).then_some(prefix)
 }
 
 /// A latitude/longitude rectangle, e.g. for a cheap pre-filter before an
@@ -369,6 +373,12 @@ mod tests {
         assert!(LatLon::from_str("@").is_err());
         assert!(LatLon::from_str("12.34 56.78").is_err());
         assert!(matches!(
+            LatLon::from_str("95,0"),
+            Err(LatLonError::OutOfRange { .. })
+        ));
+        assert!(LatLon::from_str("0,181").is_err());
+        assert!(LatLon::from_str("NaN,0").is_err());
+        assert!(matches!(
             LatLon::from_str("12.34"),
             Err(LatLonError::Longitude(_))
         ));
@@ -429,6 +439,9 @@ mod tests {
             "Point(1 2",
             "Point(+1 2)",
             "Point(.5 2)",
+            "Point(1e999 0)",
+            "Point(200 0)",
+            "Point(NaN 0)",
         ] {
             assert_eq!(LatLon::from_wkt(bad), None, "{bad}");
         }

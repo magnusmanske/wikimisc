@@ -89,17 +89,24 @@ fn unescape_literal(literal: &str) -> Option<String> {
                 Some('f') => out.push('\u{c}'),
                 Some(quote @ ('"' | '\'' | '\\')) => out.push(quote),
                 Some(u @ ('u' | 'U')) => {
-                    let digits: String =
-                        chars.by_ref().take(if u == 'u' { 4 } else { 8 }).collect();
-                    match u32::from_str_radix(&digits, 16)
-                        .ok()
-                        .and_then(char::from_u32)
-                    {
-                        Some(decoded) => out.push(decoded),
+                    let count = if u == 'u' { 4 } else { 8 };
+                    let digits: String = chars.clone().take(count).collect();
+                    let decoded = (digits.chars().count() == count
+                        && digits.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .then(|| {
+                        u32::from_str_radix(&digits, 16)
+                            .ok()
+                            .and_then(char::from_u32)
+                    })
+                    .flatten();
+                    match decoded {
+                        Some(decoded) => {
+                            chars.by_ref().take(count).for_each(drop);
+                            out.push(decoded);
+                        }
                         None => {
                             out.push('\\');
                             out.push(u);
-                            out.push_str(&digits);
                         }
                     }
                 }
@@ -177,6 +184,11 @@ mod tests {
         assert_eq!(decode_cell(r#""a\tb\nc\"d\\e""#), "a\tb\nc\"d\\e");
         assert_eq!(decode_cell(r#""café \U0001F600""#), "café 😀");
         assert_eq!(decode_cell(r#""bad \uZZZZ \q""#), r"bad \uZZZZ \q");
+        // A truncated or non-hex escape must not swallow the closing quote.
+        assert_eq!(decode_cell(r#""\u12""#), r"\u12");
+        assert_eq!(decode_cell(r#""\u0z""#), r"\u0z");
+        assert_eq!(decode_cell(r#""\uD800""#), r"\uD800");
+        assert_eq!(decode_cell(r#""\U0001F600""#), "😀");
         // Not a whole literal, so not decoded.
         assert_eq!(decode_cell(r#""cut \"#), r#""cut \"#);
         assert_eq!(decode_cell(r#""Weird" Al"#), r#""Weird" Al"#);

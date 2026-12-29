@@ -110,9 +110,14 @@ pub fn safe_return_path(path: Option<&str>) -> String {
     }
 }
 
-/// Whether `path` is a same-site path: starts with `/`, but not `//` or `/\`.
+/// Whether `path` is a same-site path: starts with `/`, but not `//` or `/\`,
+/// and contains no control characters (browsers strip tabs and newlines from
+/// URLs, so `/\t/evil.example` would become `//evil.example`).
 pub fn is_safe_return_path(path: &str) -> bool {
-    path.starts_with('/') && !path.starts_with("//") && !path.contains('\\')
+    path.starts_with('/')
+        && !path.starts_with("//")
+        && !path.contains('\\')
+        && !path.chars().any(char::is_control)
 }
 
 #[cfg(test)]
@@ -164,6 +169,9 @@ mod tests {
         assert_eq!(safe_return_path(Some("//evil.example")), "/");
         assert_eq!(safe_return_path(Some("https://evil.example")), "/");
         assert_eq!(safe_return_path(Some("/\\evil.example")), "/");
+        for unsafe_path in ["/\t/evil.example", "/\r\n/evil.example", "/\u{7f}/evil"] {
+            assert_eq!(safe_return_path(Some(unsafe_path)), "/", "{unsafe_path:?}");
+        }
         assert_eq!(safe_return_path(None), "/");
     }
 }

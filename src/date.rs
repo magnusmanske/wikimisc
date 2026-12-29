@@ -150,7 +150,7 @@ static DATES: LazyLock<Vec<(Regex, String, u64)>> = LazyLock::new(|| {
         ),
         // Why not?
         (
-            r"^https?://data.bnf.fr/date/(\d+)/?$",
+            r"^https?://data.bnf.fr/date/(\d{3,})/?$",
             "+${1}-00-00T00:00:00Z",
             9,
         ),
@@ -319,6 +319,9 @@ impl Date {
             Some(_) => return Err(unparsable()),
             None => (value, PRECISION_YEAR),
         };
+        if precision > 14 {
+            return Err(unparsable());
+        }
         let (negative, unsigned) = split_sign(value);
         let mut fields = unsigned
             .trim_end_matches('Z')
@@ -505,10 +508,12 @@ fn format_year(year: i64, positive_sign: &str) -> String {
 /// The century (`unit` 100) or millennium (1000) a year falls in, counted
 /// from 1; negative before the common era.
 fn nth_unit(year: i64, unit: i64) -> i64 {
+    let unit = unit.unsigned_abs();
     if year > 0 {
-        (year - 1) / unit + 1
+        i64::try_from((year.unsigned_abs() - 1) / unit + 1).unwrap_or(i64::MAX)
     } else {
-        year / unit - 1
+        let count = i64::try_from((year.unsigned_abs().max(1) - 1) / unit + 1).unwrap_or(i64::MAX);
+        -count
     }
 }
 
@@ -612,7 +617,7 @@ impl FromStr for Date {
             .parse::<i32>()
             .map_err(not_a_number)?;
         let current_year = chrono::Utc::now().year();
-        if year > current_year {
+        if year <= 0 || year > current_year {
             return Err(unparsable());
         }
 
@@ -851,6 +856,20 @@ mod tests {
         assert_eq!(with_slash.time(), without_slash.time());
         assert_eq!(with_slash.precision(), 9);
         assert_eq!(without_slash.precision(), 9);
+    }
+
+    #[test]
+    fn test_year_zero_and_two_digit_bnf_year_are_rejected() {
+        for bad in [
+            "000",
+            "0000",
+            "0000-01-01",
+            "+0000-00-00T00:00:00Z/9",
+            "https://data.bnf.fr/date/0/",
+            "https://data.bnf.fr/date/99/",
+        ] {
+            assert!(Date::from_str(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -1114,6 +1133,8 @@ mod tests {
             "+1952-03-11T00:00:00Z/x",
             "+1952-03-11Tab:00:00Z/11",
             "+1952-03-11T00:00:00:00Z/11",
+            "+1952-03-11T00:00:00Z/15",
+            "+1952-03-11T00:00:00Z/999999999999999999999",
         ] {
             assert!(Date::from_qs(bad).is_err(), "{bad}");
         }
@@ -1170,8 +1191,12 @@ mod tests {
         assert_eq!(at("+1201-00-00T00:00:00Z", 7), "13th century");
         assert_eq!(at("+1500-00-00T00:00:00Z", 6), "2nd millennium");
         assert_eq!(at("+2001-00-00T00:00:00Z", 6), "3rd millennium");
-        assert_eq!(at("-0500-00-00T00:00:00Z", 7), "-6th century");
+        assert_eq!(at("-0500-00-00T00:00:00Z", 7), "-5th century");
+        assert_eq!(at("-0100-00-00T00:00:00Z", 7), "-1st century");
+        assert_eq!(at("-0101-00-00T00:00:00Z", 7), "-2nd century");
+        assert_eq!(at("-1000-00-00T00:00:00Z", 7), "-10th century");
         assert_eq!(at("-0999-00-00T00:00:00Z", 6), "-1st millennium");
+        assert_eq!(at("-1001-00-00T00:00:00Z", 6), "-2nd millennium");
         assert_eq!(at("-0500-00-00T00:00:00Z", 9), "-0500");
         assert_eq!(at("+1952-00-00T00:00:00Z", 4), "1952");
     }

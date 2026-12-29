@@ -95,13 +95,20 @@ async fn send_json(wiki: &Wiki, request: reqwest::RequestBuilder) -> Result<Valu
             wiki: name.clone(),
             source,
         })?;
-    response
+    let json: Value = response
         .json()
         .await
         .map_err(|source| WikiApiError::Response {
-            wiki: name,
+            wiki: name.clone(),
             source: source.into(),
-        })
+        })?;
+    match json.get("error") {
+        Some(error) => Err(WikiApiError::Api {
+            wiki: name,
+            message: error.to_string(),
+        }),
+        None => Ok(json),
+    }
 }
 
 /// A GET request to the action API; `format=json&formatversion=2` is added.
@@ -204,7 +211,7 @@ pub async fn expand_templates(
     wiki: &Wiki,
     wikitext: &str,
 ) -> Result<String, WikiApiError> {
-    let json = api(
+    let json = api_post(
         http,
         wiki,
         &[
@@ -286,6 +293,9 @@ pub async fn category_files(
     depth: u32,
     limit: usize,
 ) -> Result<Vec<String>, WikiApiError> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
     let category = category.trim();
     let category = strip_namespace(category, &["category", "kategorie"]).unwrap_or(category);
     let mut files = vec![];
@@ -523,6 +533,15 @@ mod tests {
             .await;
         let api = Client::with_base_url(reqwest::Client::new(), server.uri());
         assert!(api.get("x", &params(&[])).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn category_files_with_limit_zero_returns_nothing() {
+        let wiki = Wiki::new("en", "wikipedia").unwrap();
+        let files = category_files(&reqwest::Client::new(), &wiki, "Category:X", 2, 0)
+            .await
+            .unwrap();
+        assert!(files.is_empty());
     }
 
     #[test]

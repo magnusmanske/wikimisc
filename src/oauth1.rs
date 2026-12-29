@@ -241,7 +241,8 @@ impl OAuth {
             ("oauth_callback".to_string(), callback.to_string()),
         ]);
         let token = self.signed_get(&url, params, "").await?;
-        Ok((token.clone(), self.authorize_url(&token.key)))
+        let url = self.authorize_url(&token.key);
+        Ok((token, url))
     }
 
     /// Step 2: the access token, for the request token the user approved.

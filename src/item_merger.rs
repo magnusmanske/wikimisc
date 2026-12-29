@@ -232,7 +232,7 @@ impl ItemMerger {
     fn merge_qualifiers(new_qualifiers: &[Snak], existing_qualifiers: &[Snak]) -> Vec<Snak> {
         let mut qualifier_snaks = existing_qualifiers.to_owned();
         for qualifier in new_qualifiers {
-            if !existing_qualifiers
+            if !qualifier_snaks
                 .iter()
                 .any(|q| Self::is_snak_identical(q, qualifier))
             {
@@ -420,6 +420,7 @@ impl ItemMerger {
                 .claims()
                 .iter()
                 .filter(|c| c.property() == prop)
+                .filter(|c| *c.rank() != StatementRank::Deprecated)
                 .filter_map(|c| c.main_snak().data_value().as_ref())
                 .filter_map(|dv| match dv.value() {
                     Value::Time(t) => Some(*t.precision()),
@@ -1077,6 +1078,19 @@ mod tests {
         let mut new_claim = time_statement("P569", "+1900-00-00T00:00:00Z", 9);
         im.check_new_claim_for_dates(&mut new_claim);
         assert_eq!(*new_claim.rank(), StatementRank::Deprecated);
+    }
+
+    #[test]
+    fn test_check_new_claim_for_dates_ignores_deprecated_existing_claims() {
+        let mut base = ItemEntity::new_empty();
+        let mut deprecated = time_statement("P569", "+1900-05-10T00:00:00Z", 11);
+        deprecated.set_rank(StatementRank::Deprecated);
+        base.add_claim(deprecated);
+
+        let im = ItemMerger::new(base);
+        let mut new_claim = time_statement("P569", "+1900-00-00T00:00:00Z", 9);
+        im.check_new_claim_for_dates(&mut new_claim);
+        assert_eq!(*new_claim.rank(), StatementRank::Normal);
     }
 
     #[test]

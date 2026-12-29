@@ -251,6 +251,7 @@ impl Replicas {
                 .collect();
             tree.extend(level.iter().cloned());
             if level.is_empty() || tree.len() >= MAX_CATEGORIES {
+                tree.truncate(MAX_CATEGORIES);
                 break;
             }
         }
@@ -284,19 +285,32 @@ impl Replicas {
             categories.truncate(limit.unwrap_or(usize::MAX));
             return Ok(categories);
         }
+        if limit == Some(0) {
+            return Ok(Vec::new());
+        }
         let mut conn = self.conn(wiki, CATEGORY_TABLES).await?;
         let sql = "SELECT DISTINCT page_title FROM page
             JOIN categorylinks ON cl_from=page_id JOIN linktarget ON cl_target_id=lt_id
             WHERE page_namespace=? AND lt_namespace=14 AND lt_title IN";
         let suffix = limit.map(|n| format!("LIMIT {n}")).unwrap_or_default();
-        let pages: Vec<String> =
-            select_in(&mut conn, sql, &suffix, &[namespace.into()], &categories).await?;
         let mut seen = HashSet::new();
-        let mut pages: Vec<String> = pages
-            .into_iter()
-            .filter(|p| seen.insert(p.clone()))
-            .collect();
-        pages.truncate(limit.unwrap_or(usize::MAX));
+        let mut pages = Vec::new();
+        // Stop once `limit` distinct pages are found instead of querying the
+        // remaining category chunks.
+        for chunk in categories.chunks(CHUNK) {
+            let statement = format!("{sql} ({}) {suffix}", placeholders(chunk.len()));
+            let mut params: Vec<Value> = vec![namespace.into()];
+            params.extend(chunk.iter().cloned().map(Into::into));
+            let rows: Vec<String> = conn.exec(statement, Params::Positional(params)).await?;
+            for page in rows {
+                if seen.insert(page.clone()) {
+                    pages.push(page);
+                    if limit.is_some_and(|n| pages.len() >= n) {
+                        return Ok(pages);
+                    }
+                }
+            }
+        }
         Ok(pages)
     }
 
@@ -420,14 +434,18 @@ pub async fn titles_linking_to(
     if targets.is_empty() || titles.is_empty() {
         return Ok(HashSet::new());
     }
-    let sql = format!(
-        "SELECT DISTINCT page_title FROM page JOIN pagelinks ON pl_from=page_id
-         WHERE pl_target_id IN ({}) AND page_namespace=0 AND page_title IN",
-        placeholders(targets.len())
-    );
-    let params: Vec<Value> = targets.iter().map(|id| Value::from(*id)).collect();
-    let rows: Vec<String> = select_in(conn, &sql, "", &params, titles).await?;
-    Ok(rows.into_iter().collect())
+    let mut found = HashSet::new();
+    for target_chunk in targets.chunks(CHUNK) {
+        let sql = format!(
+            "SELECT DISTINCT page_title FROM page JOIN pagelinks ON pl_from=page_id
+             WHERE pl_target_id IN ({}) AND page_namespace=0 AND page_title IN",
+            placeholders(target_chunk.len())
+        );
+        let params: Vec<Value> = target_chunk.iter().map(|id| Value::from(*id)).collect();
+        let rows: Vec<String> = select_in(conn, &sql, "", &params, titles).await?;
+        found.extend(rows);
+    }
+    Ok(found)
 }
 
 /// `sql` ends in `… IN`; runs it for `values` in chunks, with `params`

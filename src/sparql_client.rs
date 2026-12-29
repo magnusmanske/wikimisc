@@ -187,8 +187,8 @@ impl SparqlError {
         // WDQS v2 answers 504 with `errorType` "gateway_timeout" or
         // "backend_timeout", whose message need not say "timed out".
         let timed_out = status == StatusCode::GATEWAY_TIMEOUT.as_u16()
-            || message.to_lowercase().contains("timed out")
-            || body.contains("TimeoutException");
+            || message.to_ascii_lowercase().contains("timed out")
+            || java_exception_line(body).is_some_and(|line| line.contains("TimeoutException"));
         if timed_out {
             Self::Timeout { status, message }
         } else if status == StatusCode::TOO_MANY_REQUESTS.as_u16() {
@@ -586,13 +586,29 @@ fn json_error(body: &str) -> Option<String> {
 /// The message is whatever the innermost exception says, or the exception's
 /// name if it says nothing.
 fn java_exception(body: &str) -> Option<String> {
-    let line = body.lines().map(str::trim).find(|line| {
-        line.contains("Exception") && !line.starts_with("at ") && !line.starts_with("SPARQL-QUERY:")
-    })?;
+    let line = java_exception_line(body)?;
     let message = line
         .rsplit_once("Exception: ")
         .map_or(line, |(_, message)| message);
     Some(message.trim().to_string())
+}
+
+/// The first line of a Blazegraph error body that is a Java exception header
+/// rather than the echoed query or a stack frame. The header starts with a
+/// class name (optionally after `Caused by: `) ending in `Exception`, so the
+/// query text cannot be mistaken for one.
+fn java_exception_line(body: &str) -> Option<&str> {
+    body.lines().map(str::trim).find(|line| {
+        let line = line.strip_prefix("Caused by: ").unwrap_or(line);
+        let token = line
+            .split(|c: char| c.is_whitespace() || c == ':')
+            .next()
+            .unwrap_or("");
+        token.ends_with("Exception")
+            && token
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '$'))
+    })
 }
 
 /// An HTML error page, as served by Wikimedia's front end (rate limiting,
@@ -1208,6 +1224,22 @@ p { margin: 0.7em 0 1em 0; }
                     message,
                     r#"Encountered " "limit" "LIMIT "" at line 1, column 37."#
                 );
+            }
+            other => panic!("got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_echoed_query_does_not_pose_as_exception_or_timeout() {
+        let body = "SPARQL-QUERY: queryStr=SELECT ?x WHERE {\n\
+            ?x rdfs:label \"Some Exception\" . FILTER(?y != \"TimeoutException\") \n\
+            }\n\
+            java.util.concurrent.ExecutionException: org.openrdf.query.MalformedQueryException: bad syntax\n\
+            \tat java.util.concurrent.FutureTask.report(FutureTask.java:122)\n";
+        match error_for(ResponseTemplate::new(400).set_body_string(body)).await {
+            SparqlError::Endpoint { status, message } => {
+                assert_eq!(status, 400);
+                assert_eq!(message, "bad syntax");
             }
             other => panic!("got {other:?}"),
         }

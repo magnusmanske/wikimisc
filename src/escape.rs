@@ -71,8 +71,8 @@ pub fn unescape_html(s: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// The longest reference [`decode_reference`] looks at, `;` included
-/// (`&#x10FFFF;` is 10 bytes).
+/// The most characters [`decode_reference`] looks at, `;` included
+/// (`&#x10FFFF;` is 10 characters).
 const MAX_REFERENCE_LEN: usize = 12;
 
 /// Decodes the reference at the start of `s` (which starts with `&`), returning

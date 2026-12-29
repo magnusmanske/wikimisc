@@ -101,14 +101,24 @@ impl<'a> AroundRewriter<'_, 'a> {
         } else {
             " ."
         };
-        Some(vec![
+        let mut edits = vec![
             (
                 service.start,
                 self.tokens.get(close)?.end(),
                 format!("{}{terminator}", around.triple),
             ),
             (group_close.start, group_close.start, filter),
-        ])
+        ];
+        // SERVICE needs no `.` before it either, so a triple directly before it
+        // (`?s wdt:P1 ?o SERVICE …`) would be glued onto the replacement.
+        // A `}` ends a graph pattern, after which a triple may follow directly.
+        let previous = i.checked_sub(1).and_then(|p| self.tokens.get(p));
+        if let Some(previous) =
+            previous.filter(|t| !t.is_punct('{') && !t.is_punct('.') && !t.is_punct('}'))
+        {
+            edits.push((previous.end(), previous.end(), " .".to_string()));
+        }
+        Some(edits)
     }
 
     /// The service body `tokens`: one triple ending in a variable, and the
@@ -225,6 +235,21 @@ mod tests {
             rewritten.contains("?p wdt:P625 ?l . ?p wdt:P31 ?t"),
             "{rewritten}"
         );
+    }
+
+    #[test]
+    fn test_triple_before_the_service_is_not_glued() {
+        let query = "SELECT * { ?s wdt:P1 ?o SERVICE wikibase:around { ?p wdt:P625 ?l . bd:serviceParam wikibase:center ?o . bd:serviceParam wikibase:radius 1 . } }";
+        let rewritten = rewrite_around_service(query).unwrap();
+        assert_valid(&rewritten);
+        assert!(
+            rewritten.contains("?s wdt:P1 ?o . ?p wdt:P625 ?l"),
+            "{rewritten}"
+        );
+
+        let after_optional = "SELECT * { OPTIONAL { ?s wdt:P1 ?o } SERVICE wikibase:around { ?p wdt:P625 ?l . bd:serviceParam wikibase:center ?o . bd:serviceParam wikibase:radius 1 . } }";
+        let rewritten = rewrite_around_service(after_optional).unwrap();
+        assert_valid(&rewritten);
     }
 
     #[test]

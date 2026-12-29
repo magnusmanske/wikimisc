@@ -21,6 +21,7 @@ pub type SparqlRow = Vec<Option<SparqlValue>>;
 
 #[derive(Debug, Clone, Deserialize, Default)]
 struct SparqlApiResults {
+    #[serde(default)]
     bindings: SparqlResultRows,
 }
 
@@ -132,6 +133,13 @@ mod tests {
         // Blazegraph's shape.
         let r: SparqlApiResult = serde_json::from_str(r#"{"head":{},"boolean":false}"#).unwrap();
         assert_eq!(r.boolean(), Some(false));
+    }
+
+    #[test]
+    fn test_sparql_api_result_empty_results_object() {
+        let r: SparqlApiResult =
+            serde_json::from_str(r#"{"head":{"vars":[]},"results":{}}"#).unwrap();
+        assert!(r.bindings().is_empty());
     }
 
     #[test]

@@ -18,6 +18,7 @@
 
 use crate::date::{Calendar, Date, DateError};
 use crate::entity_id::{ItemId, PropertyId};
+use std::fmt::Write;
 use wikibase::{
     Coordinate, DataValue, DataValueType, EntityType, EntityValue, MonoLingualText, QuantityValue,
     Reference, Snak, SnakDataType, SnakType, Statement, TimeValue, Value,
@@ -275,7 +276,7 @@ fn encode_component(s: &str) -> String {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
             encoded.push(char::from(byte));
         } else {
-            encoded.push_str(&format!("%{byte:02X}"));
+            let _ = write!(encoded, "%{byte:02X}");
         }
     }
     encoded

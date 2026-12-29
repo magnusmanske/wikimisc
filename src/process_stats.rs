@@ -72,9 +72,12 @@ impl ProcessStats {
                 .and_then(|raw| parse_cpu_seconds(&raw)),
             cpu_limit_cores: read_cgroup("cpu.max").and_then(|raw| parse_cpu_max(&raw)),
             threads: status.as_deref().and_then(|s| status_field(s, "Threads:")),
-            open_fds: std::fs::read_dir("/proc/self/fd")
-                .ok()
-                .map(|dir| dir.count() as u64),
+            // The directory's own descriptor is listed while it is being read.
+            open_fds: std::fs::read_dir("/proc/self/fd").ok().map(|dir| {
+                u64::try_from(dir.count())
+                    .unwrap_or(u64::MAX)
+                    .saturating_sub(1)
+            }),
             oom_kills: read_cgroup("memory.events").and_then(|raw| parse_oom_kills(&raw)),
         }
     }

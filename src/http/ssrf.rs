@@ -113,15 +113,16 @@ pub enum Target {
 /// True for any IP we refuse to fetch from: loopback, private, link-local
 /// (which catches the AWS / WMCS metadata IP `169.254.169.254`), CGNAT,
 /// benchmark, documentation, reserved, multicast, and unspecified ranges.
-/// IPv6 covers the equivalent ranges plus `::ffff:0:0/96` IPv4-mapped
-/// addresses, so a private IPv4 cannot be smuggled inside an AAAA response.
+/// IPv6 covers the equivalent ranges plus `::ffff:0:0/96` IPv4-mapped and
+/// `::/96` IPv4-compatible addresses, so a private IPv4 cannot be smuggled
+/// inside an AAAA response.
 #[must_use]
 pub const fn is_blocked_ip(ip: &IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => is_blocked_ipv4(v4),
         IpAddr::V6(v6) => {
-            if let Some(mapped) = v6.to_ipv4_mapped() {
-                return is_blocked_ipv4(&mapped);
+            if let Some(v4) = v6.to_ipv4() {
+                return is_blocked_ipv4(&v4);
             }
             is_blocked_ipv6(v6)
         }
@@ -130,7 +131,7 @@ pub const fn is_blocked_ip(ip: &IpAddr) -> bool {
 
 const fn is_blocked_ipv4(ip: &Ipv4Addr) -> bool {
     let o = ip.octets();
-    ip.is_unspecified()        // 0.0.0.0/8
+    o[0] == 0                 // 0.0.0.0/8 ("this network")
         || ip.is_loopback()    // 127.0.0.0/8
         || ip.is_private()     // 10/8, 172.16/12, 192.168/16
         || ip.is_link_local()  // 169.254.0.0/16 — includes cloud metadata
@@ -154,6 +155,12 @@ const fn is_blocked_ipv6(ip: &Ipv6Addr) -> bool {
         || (s[0] & 0xfe00) == 0xfc00
         // Link-local fe80::/10
         || (s[0] & 0xffc0) == 0xfe80
+        // Site-local fec0::/10 (deprecated)
+        || (s[0] & 0xffc0) == 0xfec0
+        // Discard-only 100::/64
+        || (s[0] == 0x0100 && s[1] == 0 && s[2] == 0 && s[3] == 0)
+        // Documentation 2001:db8::/32
+        || (s[0] == 0x2001 && s[1] == 0x0db8)
 }
 
 /// A `reqwest` DNS resolver that drops every address in a blocked range. If
@@ -200,6 +207,7 @@ pub fn client_builder_for(target: Target, user_agent: &str) -> reqwest::ClientBu
     match target {
         Target::FixedEndpoint => builder,
         Target::Untrusted => builder
+            .no_proxy()
             .dns_resolver(Arc::new(PublicOnlyResolver))
             .redirect(guarded_redirect_policy()),
     }
@@ -330,6 +338,8 @@ mod tests {
             "169.254.0.1",
             "169.254.169.254",
             "0.0.0.0",
+            "0.0.0.1",
+            "0.255.255.255",
             "255.255.255.255",
             "224.0.0.1",
             "192.0.2.1",
@@ -363,6 +373,11 @@ mod tests {
             "::ffff:127.0.0.1",
             "::ffff:10.0.0.1",
             "::ffff:169.254.169.254",
+            "::127.0.0.1",
+            "::7f00:1",
+            "100::1",
+            "fec0::1",
+            "2001:db8::1",
         ] {
             assert!(is_blocked_ip(&ip(text)), "{text} must be blocked");
         }
@@ -380,6 +395,8 @@ mod tests {
             "http://192.168.1.1/",
             "http://172.16.0.1/",
             "https://0.0.0.0/",
+            "http://0.1.2.3/",
+            "http://2130706433/",
             "http://[::1]/",
             "http://[fe80::1]/",
             "http://[fc00::1]/",

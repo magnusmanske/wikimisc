@@ -496,11 +496,19 @@ impl Wikidata {
         site: &str,
         titles: &[&str],
     ) -> Result<HashMap<String, ItemId>, WikidataError> {
+        // Repeated titles would only make the wiki answer twice for the same
+        // page; the result is keyed by title, so one request is enough.
+        let mut seen = HashSet::new();
+        let unique: Vec<&str> = titles
+            .iter()
+            .copied()
+            .filter(|title| seen.insert(*title))
+            .collect();
         // Owned batches: a closure over borrowed chunks would make the
         // returned future not `Send`.
-        let batches: Vec<Vec<String>> = titles
+        let batches: Vec<Vec<String>> = unique
             .chunks(ENTITIES_PER_REQUEST)
-            .map(|chunk| chunk.iter().map(ToString::to_string).collect())
+            .map(|chunk| chunk.iter().map(|title| (*title).to_string()).collect())
             .collect();
         let results: Vec<HashMap<String, ItemId>> = stream::iter(batches)
             .map(|batch| async move {

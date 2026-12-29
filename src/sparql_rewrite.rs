@@ -174,6 +174,8 @@ struct SelectScope<'a> {
     group_by: Option<(usize, usize)>,
     /// Whether this is `SELECT DISTINCT` or `SELECT REDUCED`.
     distinct: bool,
+    /// Whether the projection is `*`, which projects every variable in scope.
+    star: bool,
     /// Variables projected as such, not inside an expression.
     projected: HashSet<&'a str>,
     /// Variables grouped by as such, not inside an expression.
@@ -293,7 +295,7 @@ impl<'a> LabelServiceRewriter<'a> {
         self.group_by_owners = self
             .selects
             .iter()
-            .filter_map(|(&open, select)| Some((open, select.group_by?)))
+            .filter_map(|(&open, select)| select.group_by.map(|range| (open, range)))
             .flat_map(|(open, (start, end))| (start..end).map(move |i| (i, open)))
             .collect();
         let services = self.services()?;
@@ -399,6 +401,9 @@ impl<'a> LabelServiceRewriter<'a> {
                 .tokens
                 .get(select + 1)
                 .is_some_and(|t| t.is_keyword("DISTINCT") || t.is_keyword("REDUCED")),
+            star: (projection.0..projection.1).any(|i| {
+                self.is_bare(i, projection.0) && self.tokens.get(i).is_some_and(|t| t.is_punct('*'))
+            }),
             projected: self.bare_vars(projection).collect(),
             grouped: group_by.map_or_else(HashSet::new, |c| self.bare_vars(c).collect()),
             mentioned: (projection.0..projection.1)
@@ -453,6 +458,7 @@ impl<'a> LabelServiceRewriter<'a> {
             let Some((subject, rest)) = statement.split_first() else {
                 continue;
             };
+            let subject_is_service_param = self.resolve(subject).as_deref() == Some(SERVICE_PARAM);
             for pair in rest.split(|t| t.is_punct(';')) {
                 let [predicate, object] = pair else {
                     if pair.is_empty() {
@@ -461,9 +467,7 @@ impl<'a> LabelServiceRewriter<'a> {
                     return Err(UnsupportedLabelService::ServiceContent);
                 };
                 let predicate_iri = self.resolve(predicate);
-                if self.resolve(subject).as_deref() == Some(SERVICE_PARAM)
-                    && predicate_iri.as_deref() == Some(LANGUAGE)
-                {
+                if subject_is_service_param && predicate_iri.as_deref() == Some(LANGUAGE) {
                     if object.kind != TokenKind::String {
                         return Err(UnsupportedLabelService::Language);
                     }
@@ -584,8 +588,9 @@ impl<'a> LabelServiceRewriter<'a> {
                 && i < end
                 && self.is_bare(i, start)
                 && (!select.distinct || with_entity(&select.projected));
-            let grouped = select.group_by.is_some_and(|(s, e)| s <= i && i < e)
-                && with_entity(&select.grouped);
+            let grouped = select.group_by.is_some_and(|(s, e)| {
+                s <= i && i < e && self.is_bare(i, s) && with_entity(&select.grouped)
+            });
             !(service.contains(i)
                 || projected
                 || grouped
@@ -605,10 +610,11 @@ impl<'a> LabelServiceRewriter<'a> {
                 .filter(|open| self.selects.contains_key(open)),
         );
         owners.into_iter().any(|open| {
-            self.selects
-                .get(&open)
-                .is_some_and(|select| !select.mentioned.contains(var))
-                && !self.brackets.ancestors(service.span.0).any(|b| b == open)
+            self.selects.get(&open).is_some_and(|select| {
+                !select.star
+                    && !select.mentioned.contains(var)
+                    && !self.brackets.ancestors(service.span.0).any(|b| b == open)
+            })
         })
     }
 
@@ -711,12 +717,8 @@ impl<'a> LabelServiceRewriter<'a> {
                 }
             };
             lines.push(match output.kind {
-                Kind::Label if is_var => format!(
-                    "BIND(IF(BOUND(?{value}), ?{value}, IF(ISURI({entity}) && STRSTARTS(STR({entity}), \"{WIKIDATA_ENTITY}\"), STRAFTER(STR({entity}), \"entity/\"), STR({entity}))) AS ?{})",
-                    output.output
-                ),
                 Kind::Label => format!(
-                    "BIND(IF(BOUND(?{value}), ?{value}, STRAFTER(STR({entity}), \"entity/\")) AS ?{})",
+                    "BIND(IF(BOUND(?{value}), ?{value}, IF(ISURI({entity}) && STRSTARTS(STR({entity}), \"{WIKIDATA_ENTITY}\"), STRAFTER(STR({entity}), \"entity/\"), STR({entity}))) AS ?{})",
                     output.output
                 ),
                 Kind::Description | Kind::Alias => format!("BIND(?{value} AS ?{})", output.output),
@@ -1043,6 +1045,35 @@ mod tests {
     fn test_rebound_wikibase_prefix_is_not_the_label_service() {
         let sparql = "PREFIX wikibase: <http://example.org/> SELECT ?x WHERE { SERVICE wikibase:label { ?x ?p ?o } }";
         assert_eq!(rewrite(sparql, &[]), LabelServiceRewrite::Unchanged);
+    }
+
+    #[test]
+    fn test_select_star_subquery_projects_the_output() {
+        let sparql = "SELECT ?item ?itemLabel WHERE { { SELECT * WHERE { ?item wdt:P31 wd:Q5 . BIND(\"x\" AS ?itemLabel) } } SERVICE wikibase:label { bd:serviceParam wikibase:language \"en\". } }";
+        assert_eq!(
+            rewrite(sparql, &["itemLabel"]),
+            LabelServiceRewrite::Unsupported(UnsupportedLabelService::PreboundOutput)
+        );
+    }
+
+    #[test]
+    fn test_fixed_entity_label_falls_back_to_the_iri() {
+        let sparql = "SELECT ?name WHERE { SERVICE wikibase:label { bd:serviceParam wikibase:language \"en\". <http://example.org/X> rdfs:label ?name } }";
+        let query = rewritten(sparql, &["name"]);
+        assert!(query.contains("STR(<http://example.org/X>)"), "{query}");
+        assert!(
+            query.contains(
+                "STRSTARTS(STR(<http://example.org/X>), \"http://www.wikidata.org/entity/\")"
+            ),
+            "{query}"
+        );
+    }
+
+    #[test]
+    fn test_group_by_expression_makes_the_label_needed() {
+        let sparql = "SELECT ?item (COUNT(*) AS ?n) WHERE { ?item wdt:P31 wd:Q5 . SERVICE wikibase:label { bd:serviceParam wikibase:language \"en\". ?item rdfs:label ?name } } GROUP BY ?item (STR(?name) AS ?g)";
+        let query = rewritten(sparql, &["n"]);
+        assert!(query.contains("AS ?name)"), "{query}");
     }
 
     #[test]
