@@ -1,6 +1,6 @@
 [package]
 name = "wikimisc"
-version = "0.4.5"
+version = "0.4.6"
 edition = "2021"
 rust-version = "1.89"
 authors = ["Magnus Manske <magnusmanske@googlemail.com>"]
@@ -315,7 +315,7 @@ metrics-util = { version = "0.21.0", default-features = false, features = ["laye
 percent-encoding = { version = "2.3.2", optional = true }
 rand = { version = "0.10.5", optional = true }
 regex = { version = "1.13.2", optional = true }
-reqwest = { version = "0.13.5", features = ["form", "json", "query"], optional = true }
+reqwest = { version = "0.13.6", features = ["form", "json", "query"], optional = true }
 serde = { version = "1.0.230", features = ["derive"], optional = true }
 serde_json = { version = "1.0.157", optional = true }
 serde_urlencoded = { version = "0.7.1", optional = true }
@@ -330,7 +330,7 @@ tower-http = { version = "0.7.1", features = ["catch-panic", "compression-gzip",
 tracing-log = { version = "0.2.0", optional = true }
 tracing-subscriber = { version = "0.3.24", features = ["env-filter", "fmt", "json"], optional = true }
 urlencoding = { version = "2.1.3", optional = true }
-wikibase = { version = "0.7.10", optional = true }
+wikibase = { version = "0.8.0", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock = { version = "0.4.8", optional = true }
