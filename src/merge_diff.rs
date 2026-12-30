@@ -420,7 +420,7 @@ mod tests {
     fn p31_q5(urls: &[&str]) -> Statement {
         let references = urls
             .iter()
-            .map(|url| Reference::new(vec![Snak::new_url("P854", url)]))
+            .map(|url| Reference::new(vec![Snak::new_url("P854", *url)]))
             .collect();
         Statement::new_normal(Snak::new_item("P31", "Q5"), vec![], references)
     }
